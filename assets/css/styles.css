@@ -194,3 +194,6 @@ h2{font-size:clamp(1.7rem,3.5vw,2.5rem);letter-spacing:-.015em}
   .module-grid,.grid-4,.steps{grid-template-columns:1fr}
   .bar-row{grid-template-columns:92px 1fr 40px}
 }
+
+/* hidden must always win over layout display rules */
+[hidden]{display:none!important}
