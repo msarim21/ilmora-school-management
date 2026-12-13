@@ -1,0 +1,464 @@
+"use strict";
+/**
+ * Ilmora — School & College Management System (full stack)
+ * Public website + admin app + REST API + database in one Node service.
+ * Deploy: Railway (Deploy from GitHub) — see README.md.
+ */
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const db = require("./src/db");
+const { CATEGORIES, RESOURCES } = require("./src/schema");
+const { seed, hashPassword, verifyPassword } = require("./src/seed");
+
+const PORT = process.env.PORT || 3000;
+const ROOT = __dirname;
+const byId = Object.fromEntries(RESOURCES.map(r => [r.id, r]));
+
+/* Role permissions: which resources each role may write. Admin = everything. */
+const WRITE_ACCESS = {
+  super_admin: "*",
+  admin: "*",
+  teacher: ["attendance", "homework", "results", "exams", "timetable", "notices", "suggestions"],
+  parent: ["suggestions"],
+  student: ["suggestions"],
+};
+const READ_DENIED = { parent: ["payroll", "staff", "accounts"], student: ["payroll", "staff", "accounts", "fee_payments"] };
+
+/* ---------- helpers ---------- */
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    req.on("data", c => { data += c; if (data.length > 1_000_000) req.destroy(); });
+    req.on("end", () => {
+      if (!data) return resolve({});
+      try { resolve(JSON.parse(data)); } catch { reject(new Error("Invalid JSON")); }
+    });
+    req.on("error", reject);
+  });
+}
+const now = () => new Date().toISOString();
+function cookies(req) {
+  return Object.fromEntries((req.headers.cookie || "").split(";").map(s => {
+    const i = s.indexOf("="); return i < 0 ? [s.trim(), ""] : [s.slice(0, i).trim(), decodeURIComponent(s.slice(i + 1))];
+  }).filter(([k]) => k));
+}
+async function currentUser(req) {
+  const token = cookies(req).ilmora_session;
+  if (!token) return null;
+  const hash = crypto.createHash("sha256").update(token).digest("hex");
+  const row = await db.get(
+    `SELECT u.id, u.name, u.email, u.role, u.school_id,
+            sc.name AS school_name, sc.status AS school_status
+     FROM sessions s JOIN users u ON u.id = s.user_id
+     LEFT JOIN schools sc ON sc.id = u.school_id
+     WHERE s.token_hash = ? AND s.expires_at > ?`, [hash, now()]);
+  if (!row) return null;
+  if (row.role !== "super_admin" && row.school_status === "Suspended") return null;
+  return row;
+}
+async function logActivity(user, action, resource, recordId, schoolId) {
+  try {
+    await db.run("INSERT INTO activity_log (user_email, action, resource, record_id, school_id, created_at) VALUES (?,?,?,?,?,?)",
+      [user ? user.email : "public", action, resource, recordId || null,
+       schoolId ?? (user ? user.school_id : null), now()]);
+  } catch (_) { /* logging must never break a request */ }
+}
+function canWrite(user, resourceId) {
+  const access = WRITE_ACCESS[user.role] || [];
+  return access === "*" || access.includes(resourceId);
+}
+/**
+ * Tenant scope: school users are locked to their own school.
+ * The Super Admin picks a school with the X-School-Id header (or ?school_id=);
+ * with no school picked, Super Admin sees global/overview data.
+ */
+function scopeSchoolId(req, user, url) {
+  if (user.role !== "super_admin") return user.school_id;
+  const raw = req.headers["x-school-id"] || url.searchParams.get("school_id");
+  const n = Number(raw);
+  return raw && Number.isInteger(n) && n > 0 ? n : null;
+}
+function cleanRecord(resource, body) {
+  const out = {}, errors = [];
+  for (const fl of resource.fields) {
+    let v = body[fl.name];
+    if (v === "" || v === undefined) v = null;
+    if (fl.required && (v === null || String(v).trim() === "")) errors.push(`${fl.label} is required`);
+    if (v !== null && fl.type === "number") {
+      v = Number(v);
+      if (Number.isNaN(v)) errors.push(`${fl.label} must be a number`);
+    }
+    if (v !== null && fl.type === "select" && fl.options && !fl.options.includes(v)) {
+      errors.push(`${fl.label} must be one of: ${fl.options.join(", ")}`);
+    }
+    out[fl.name] = v;
+  }
+  return { out, errors };
+}
+
+/* ---------- API ---------- */
+async function api(req, res, url) {
+  const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
+  const method = req.method;
+
+  if (parts[1] === "health") {
+    return sendJson(res, 200, { ok: true, app: "Ilmora", database: db.usePostgres() ? "postgresql" : "sqlite", time: now() });
+  }
+
+  if (parts[1] === "demo-requests" && method === "POST") {
+    const b = await readBody(req);
+    if (!b.name || !b.school || String(b.phone || "").replace(/\D/g, "").length < 10) {
+      return sendJson(res, 400, { error: "Name, school and a valid WhatsApp number are required." });
+    }
+    const r = await db.run(
+      "INSERT INTO demo_requests (name, school, phone, size, message, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+      [b.name, b.school, b.phone, b.size || null, b.message || null, "New", now(), now()]);
+    await logActivity(null, "demo-request", "demo_requests", r.lastID);
+    return sendJson(res, 201, { ok: true, id: r.lastID });
+  }
+
+  if (parts[1] === "auth" && parts[2] === "login" && method === "POST") {
+    const b = await readBody(req);
+    const user = await db.get("SELECT * FROM users WHERE email = ?", [String(b.email || "").trim().toLowerCase()]);
+    if (!user || !verifyPassword(String(b.password || ""), user.password_hash)) {
+      return sendJson(res, 401, { error: "Wrong email or password." });
+    }
+    if (user.role !== "super_admin" && user.school_id) {
+      const school = await db.get("SELECT status FROM schools WHERE id = ?", [user.school_id]);
+      if (school && school.status === "Suspended") {
+        return sendJson(res, 403, { error: "Your school's access is suspended. Please contact the Super Admin." });
+      }
+    }
+    const token = crypto.randomBytes(32).toString("hex");
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    const expires = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+    await db.run("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?,?,?,?)",
+      [hash, user.id, expires, now()]);
+    res.setHeader("Set-Cookie",
+      `ilmora_session=${token}; HttpOnly; Path=/; Max-Age=${7 * 24 * 3600}; SameSite=Lax${process.env.NODE_ENV === "production" ? "; Secure" : ""}`);
+    const school = user.school_id
+      ? await db.get("SELECT name FROM schools WHERE id = ?", [user.school_id]) : null;
+    return sendJson(res, 200, { user: { id: user.id, name: user.name, email: user.email,
+      role: user.role, school_id: user.school_id, school_name: school ? school.name : null } });
+  }
+
+  const user = await currentUser(req);
+  if (!user) return sendJson(res, 401, { error: "Please log in first." });
+
+  if (parts[1] === "auth" && parts[2] === "me") return sendJson(res, 200, { user });
+  if (parts[1] === "auth" && parts[2] === "logout" && method === "POST") {
+    const token = cookies(req).ilmora_session;
+    if (token) await db.run("DELETE FROM sessions WHERE token_hash = ?",
+      [crypto.createHash("sha256").update(token).digest("hex")]);
+    res.setHeader("Set-Cookie", "ilmora_session=; HttpOnly; Path=/; Max-Age=0");
+    return sendJson(res, 200, { ok: true });
+  }
+  if (parts[1] === "auth" && parts[2] === "change-password" && method === "POST") {
+    const b = await readBody(req);
+    const row = await db.get("SELECT * FROM users WHERE id = ?", [user.id]);
+    if (!verifyPassword(String(b.current_password || ""), row.password_hash)) {
+      return sendJson(res, 400, { error: "Current password is wrong." });
+    }
+    if (String(b.new_password || "").length < 8) {
+      return sendJson(res, 400, { error: "New password must be at least 8 characters." });
+    }
+    await db.run("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+      [hashPassword(b.new_password), now(), user.id]);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (parts[1] === "modules") {
+    return sendJson(res, 200, { categories: CATEGORIES, resources: RESOURCES, role: user.role });
+  }
+
+  const schoolId = scopeSchoolId(req, user, url);
+  const scopeWhere = schoolId ? "school_id = ?" : "1=1";
+  const scopeParams = schoolId ? [schoolId] : [];
+
+  if (parts[1] === "dashboard") {
+    const count = async t => Number((await db.get(
+      `SELECT COUNT(*) AS c FROM ${t} WHERE ${scopeWhere}`, scopeParams)).c);
+    const sum = async (t, col, extra = "") => Number((await db.get(
+      `SELECT COALESCE(SUM(${col}),0) AS s FROM ${t} WHERE ${scopeWhere} ${extra}`, scopeParams)).s);
+    const today = now().slice(0, 10);
+    const present = Number((await db.get(
+      `SELECT COUNT(*) AS c FROM attendance WHERE ${scopeWhere} AND date = ? AND status IN ('Present','Late')`,
+      [...scopeParams, today])).c);
+    const marked = Number((await db.get(
+      `SELECT COUNT(*) AS c FROM attendance WHERE ${scopeWhere} AND date = ?`,
+      [...scopeParams, today])).c);
+    let schoolsOverview = null;
+    if (user.role === "super_admin" && !schoolId) {
+      schoolsOverview = await db.all(`SELECT sc.*,
+        (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id) AS students,
+        (SELECT COUNT(*) FROM teachers te WHERE te.school_id = sc.id) AS teachers,
+        (SELECT COUNT(*) FROM users us WHERE us.school_id = sc.id) AS users,
+        (SELECT COALESCE(SUM(amount),0) FROM fees fe WHERE fe.school_id = sc.id) AS fees_billed
+        FROM schools sc ORDER BY sc.id`);
+    }
+    return sendJson(res, 200, {
+      scope: schoolId ? "school" : "all-schools",
+      school_id: schoolId,
+      students: await count("students"), teachers: await count("teachers"),
+      campuses: await count("campuses"), notices: await count("notices"),
+      attendanceToday: { present, marked, percent: marked ? Math.round(present / marked * 100) : null },
+      fees: {
+        challans: await count("fees"),
+        billed: await sum("fees", "amount"),
+        collected: await sum("fee_payments", "amount_paid"),
+        unpaid: Number((await db.get(
+          `SELECT COUNT(*) AS c FROM fees WHERE ${scopeWhere} AND status IN ('Unpaid','Overdue')`,
+          scopeParams)).c),
+      },
+      schools: schoolsOverview,
+      demoRequests: user.role === "super_admin"
+        ? Number((await db.get("SELECT COUNT(*) AS c FROM demo_requests")).c) : null,
+      recentActivity: (user.role === "super_admin" || user.role === "admin")
+        ? await db.all(`SELECT * FROM activity_log WHERE ${scopeWhere} ORDER BY id DESC LIMIT 10`, scopeParams)
+        : [],
+    });
+  }
+
+  if (parts[1] === "reports") {
+    if (!["super_admin", "admin", "teacher"].includes(user.role)) {
+      return sendJson(res, 403, { error: "Not allowed for your role." });
+    }
+    const byClass = await db.all(
+      `SELECT class_name, COUNT(*) AS students FROM students WHERE ${scopeWhere} GROUP BY class_name ORDER BY class_name`, scopeParams);
+    const feeByStatus = await db.all(
+      `SELECT status, COUNT(*) AS challans, COALESCE(SUM(amount),0) AS amount FROM fees WHERE ${scopeWhere} GROUP BY status`, scopeParams);
+    const attendanceByStatus = await db.all(
+      `SELECT status, COUNT(*) AS records FROM attendance WHERE ${scopeWhere} GROUP BY status`, scopeParams);
+    const incomeExpense = await db.all(
+      `SELECT type, COALESCE(SUM(amount),0) AS amount FROM accounts WHERE ${scopeWhere} GROUP BY type`, scopeParams);
+    return sendJson(res, 200, { byClass, feeByStatus, attendanceByStatus, incomeExpense });
+  }
+
+  /* ---- Schools (tenants) — Super Admin controls all, school admin sees own ---- */
+  if (parts[1] === "schools") {
+    if (method === "GET" && !parts[2]) {
+      if (user.role === "super_admin") {
+        const rows = await db.all(`SELECT sc.*,
+          (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id) AS students,
+          (SELECT COUNT(*) FROM users us WHERE us.school_id = sc.id) AS users
+          FROM schools sc ORDER BY sc.id`);
+        return sendJson(res, 200, { rows });
+      }
+      const row = await db.get("SELECT * FROM schools WHERE id = ?", [user.school_id]);
+      return sendJson(res, 200, { rows: row ? [row] : [] });
+    }
+    if (user.role !== "super_admin") {
+      return sendJson(res, 403, { error: "Only the Super Admin can manage schools." });
+    }
+    if (method === "POST") {
+      const b = await readBody(req);
+      if (!b.name || !String(b.name).trim()) return sendJson(res, 400, { error: "School name is required." });
+      const code = String(b.code || b.name).toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24);
+      try {
+        const r = await db.run(
+          "INSERT INTO schools (name, code, city, phone, email, plan, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+          [b.name.trim(), code, b.city || null, b.phone || null, b.email || null,
+           b.plan || "Standard", "Active", now(), now()]);
+        let adminUser = null;
+        if (b.admin_email && b.admin_password) {
+          if (String(b.admin_password).length < 8) {
+            return sendJson(res, 400, { error: "School admin password must be at least 8 characters.", school_id: r.lastID });
+          }
+          const u = await db.run(
+            "INSERT INTO users (name, email, password_hash, role, school_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            [b.admin_name || `${b.name} Admin`, String(b.admin_email).trim().toLowerCase(),
+             hashPassword(b.admin_password), "admin", r.lastID, now(), now()]);
+          adminUser = u.lastID;
+        }
+        await logActivity(user, "create-school", "schools", r.lastID, r.lastID);
+        return sendJson(res, 201, { ok: true, id: r.lastID, code, admin_user_id: adminUser });
+      } catch (e) {
+        return sendJson(res, 400, { error: "Could not create school — code or admin email may already exist." });
+      }
+    }
+    const sid = Number(parts[2]);
+    if (method === "PUT" && sid) {
+      const b = await readBody(req);
+      const school = await db.get("SELECT * FROM schools WHERE id = ?", [sid]);
+      if (!school) return sendJson(res, 404, { error: "School not found." });
+      if (b.status && !["Active", "Suspended"].includes(b.status)) {
+        return sendJson(res, 400, { error: "Status must be Active or Suspended." });
+      }
+      await db.run(
+        "UPDATE schools SET name = ?, city = ?, phone = ?, email = ?, plan = ?, status = ?, updated_at = ? WHERE id = ?",
+        [b.name || school.name, b.city ?? school.city, b.phone ?? school.phone,
+         b.email ?? school.email, b.plan || school.plan, b.status || school.status, now(), sid]);
+      await logActivity(user, b.status === "Suspended" ? "suspend-school" : "update-school", "schools", sid, sid);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === "DELETE" && sid) {
+      const school = await db.get("SELECT * FROM schools WHERE id = ?", [sid]);
+      if (!school) return sendJson(res, 404, { error: "School not found." });
+      for (const r of RESOURCES) await db.run(`DELETE FROM ${r.id} WHERE school_id = ?`, [sid]);
+      const schoolUsers = await db.all("SELECT id FROM users WHERE school_id = ?", [sid]);
+      for (const u of schoolUsers) await db.run("DELETE FROM sessions WHERE user_id = ?", [u.id]);
+      await db.run("DELETE FROM users WHERE school_id = ?", [sid]);
+      await db.run("DELETE FROM schools WHERE id = ?", [sid]);
+      await logActivity(user, "delete-school", "schools", sid, sid);
+      return sendJson(res, 200, { ok: true });
+    }
+    return sendJson(res, 405, { error: "Method not allowed." });
+  }
+
+  if (parts[1] === "users") {
+    if (!["super_admin", "admin"].includes(user.role)) {
+      return sendJson(res, 403, { error: "Only admin can manage users." });
+    }
+    if (method === "GET") {
+      const rows = user.role === "super_admin"
+        ? await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, sc.name AS school_name, u.created_at
+                        FROM users u LEFT JOIN schools sc ON sc.id = u.school_id ORDER BY u.id`)
+        : await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, sc.name AS school_name, u.created_at
+                        FROM users u LEFT JOIN schools sc ON sc.id = u.school_id
+                        WHERE u.school_id = ? ORDER BY u.id`, [user.school_id]);
+      return sendJson(res, 200, { rows });
+    }
+    if (method === "POST") {
+      const b = await readBody(req);
+      if (!b.name || !b.email || String(b.password || "").length < 8) {
+        return sendJson(res, 400, { error: "Name, email and a password of 8+ characters are required." });
+      }
+      const roles = user.role === "super_admin"
+        ? ["super_admin", "admin", "teacher", "parent", "student"]
+        : ["admin", "teacher", "parent", "student"];
+      if (!roles.includes(b.role)) return sendJson(res, 400, { error: `Role must be one of: ${roles.join(", ")}` });
+      const targetSchool = b.role === "super_admin" ? null
+        : (user.role === "super_admin" ? Number(b.school_id || schoolId) : user.school_id);
+      if (b.role !== "super_admin" && !targetSchool) {
+        return sendJson(res, 400, { error: "Select a school for this user first." });
+      }
+      try {
+        const r = await db.run(
+          "INSERT INTO users (name, email, password_hash, role, school_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+          [b.name, String(b.email).trim().toLowerCase(), hashPassword(b.password), b.role, targetSchool, now(), now()]);
+        await logActivity(user, "create", "users", r.lastID, targetSchool);
+        return sendJson(res, 201, { ok: true, id: r.lastID });
+      } catch (e) {
+        return sendJson(res, 400, { error: "Could not create user — email may already exist." });
+      }
+    }
+    if (method === "DELETE" && parts[2]) {
+      if (Number(parts[2]) === Number(user.id)) return sendJson(res, 400, { error: "You cannot delete your own account." });
+      const target = await db.get("SELECT * FROM users WHERE id = ?", [parts[2]]);
+      if (!target) return sendJson(res, 404, { error: "User not found." });
+      if (user.role !== "super_admin" && target.school_id !== user.school_id) {
+        return sendJson(res, 403, { error: "That user belongs to another school." });
+      }
+      await db.run("DELETE FROM sessions WHERE user_id = ?", [parts[2]]);
+      await db.run("DELETE FROM users WHERE id = ?", [parts[2]]);
+      await logActivity(user, "delete", "users", Number(parts[2]), target.school_id);
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
+  if (parts[1] === "demo-requests" && method === "GET") {
+    if (user.role !== "super_admin") return sendJson(res, 403, { error: "Only the Super Admin can see demo requests." });
+    return sendJson(res, 200, { rows: await db.all("SELECT * FROM demo_requests ORDER BY id DESC") });
+  }
+
+  /* Generic CRUD for every module — always tenant-scoped */
+  const resource = byId[parts[1]];
+  if (!resource) return sendJson(res, 404, { error: "Unknown API route." });
+  if ((READ_DENIED[user.role] || []).includes(resource.id)) {
+    return sendJson(res, 403, { error: "Not allowed for your role." });
+  }
+  const id = parts[2] ? Number(parts[2]) : null;
+
+  if (method === "GET" && !id) {
+    const q = (url.searchParams.get("search") || "").trim().toLowerCase();
+    const limit = Math.min(Number(url.searchParams.get("limit") || 200), 1000);
+    let rows = await db.all(
+      `SELECT * FROM ${resource.id} WHERE ${scopeWhere} ORDER BY id DESC LIMIT ?`,
+      [...scopeParams, limit]);
+    if (q) rows = rows.filter(r => Object.values(r).join(" ").toLowerCase().includes(q));
+    return sendJson(res, 200, { rows, total: rows.length, school_id: schoolId });
+  }
+  if (method === "GET" && id) {
+    const row = await db.get(
+      `SELECT * FROM ${resource.id} WHERE id = ? AND ${scopeWhere}`, [id, ...scopeParams]);
+    return row ? sendJson(res, 200, { row }) : sendJson(res, 404, { error: "Record not found." });
+  }
+  if (!canWrite(user, resource.id)) return sendJson(res, 403, { error: "Your role cannot change this module." });
+  if (!schoolId) {
+    return sendJson(res, 400, { error: "Super Admin: select a school first (top bar), then add records to that school." });
+  }
+
+  if (method === "POST") {
+    const { out, errors } = cleanRecord(resource, await readBody(req));
+    if (errors.length) return sendJson(res, 400, { error: errors.join(". ") });
+    const keys = Object.keys(out);
+    const r = await db.run(
+      `INSERT INTO ${resource.id} (school_id, ${keys.join(",")}, created_at, updated_at) VALUES (?, ${keys.map(() => "?").join(",")}, ?, ?)`,
+      [schoolId, ...keys.map(k => out[k]), now(), now()]);
+    await logActivity(user, "create", resource.id, r.lastID, schoolId);
+    return sendJson(res, 201, { ok: true, id: r.lastID, school_id: schoolId });
+  }
+  if (method === "PUT" && id) {
+    const { out, errors } = cleanRecord(resource, await readBody(req));
+    if (errors.length) return sendJson(res, 400, { error: errors.join(". ") });
+    const keys = Object.keys(out);
+    const r = await db.run(
+      `UPDATE ${resource.id} SET ${keys.map(k => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ? AND school_id = ?`,
+      [...keys.map(k => out[k]), now(), id, schoolId]);
+    if (!r.changes) return sendJson(res, 404, { error: "Record not found in this school." });
+    await logActivity(user, "update", resource.id, id, schoolId);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (method === "DELETE" && id) {
+    const r = await db.run(`DELETE FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
+    if (!r.changes) return sendJson(res, 404, { error: "Record not found in this school." });
+    await logActivity(user, "delete", resource.id, id, schoolId);
+    return sendJson(res, 200, { ok: true });
+  }
+  return sendJson(res, 405, { error: "Method not allowed." });
+}
+
+/* ---------- static files ---------- */
+const MIME = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript",
+  ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
+  ".jpg": "image/jpeg", ".ico": "image/x-icon", ".md": "text/plain" };
+const BLOCKED = [/^\/src\//, /^\/data\//, /^\/server\.js$/, /^\/package(-lock)?\.json$/, /^\/\.env/];
+
+function serveStatic(req, res, url) {
+  let p = decodeURIComponent(url.pathname);
+  if (p === "/") p = "/index.html";
+  if (p === "/app") p = "/app.html";
+  if (BLOCKED.some(rx => rx.test(p))) { res.writeHead(404); return res.end("Not found"); }
+  const file = path.join(ROOT, p);
+  if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end("Forbidden"); }
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404, { "Content-Type": "text/html" }); return res.end("<h1>404 — Page not found</h1><p><a href='/'>Go to Ilmora home</a></p>"); }
+    res.writeHead(200, { "Content-Type": (MIME[path.extname(file)] || "application/octet-stream") + "; charset=utf-8" });
+    res.end(data);
+  });
+}
+
+async function main() {
+  await db.init();
+  await seed();
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    try {
+      if (url.pathname.startsWith("/api/")) await api(req, res, url);
+      else serveStatic(req, res, url);
+    } catch (e) {
+      console.error(e);
+      if (!res.headersSent) sendJson(res, 500, { error: "Server error. Please try again." });
+    }
+  });
+  server.listen(PORT, () => console.log(
+    `Ilmora running on port ${PORT} · database: ${db.usePostgres() ? "PostgreSQL (DATABASE_URL)" : "SQLite file"}`));
+}
+main().catch(e => { console.error("Failed to start:", e); process.exit(1); });
