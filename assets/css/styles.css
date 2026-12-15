@@ -311,3 +311,9 @@ input,select,textarea{font-size:16px} /* prevents iOS auto-zoom on focus */
 .btn-block{width:100%}
 .form-error{background:#fdecec;color:#b3261e;border-radius:10px;padding:.65rem .85rem;margin:0;font-size:.9rem}
 @media(max-width:560px){.login-modal-backdrop{padding:0;align-items:end}.login-modal{border-radius:22px 22px 0 0;padding:1.6rem 1.25rem 2rem}}
+
+/* Login must be unmissable on mobile */
+@media(max-width:760px){
+  .header-actions .btn-primary[href="#demo"]{display:none}
+  #openLogin{display:inline-flex!important;padding:.55rem 1rem;font-size:.95rem;min-height:44px}
+}

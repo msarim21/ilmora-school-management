@@ -289,8 +289,8 @@ document.getElementById("year").textContent = new Date().getFullYear();
 /* ---- Same-page dashboard login ---- */
 (function () {
   const modal = document.getElementById("loginModal");
-  const openBtn = document.getElementById("openLogin");
-  if (!modal || !openBtn) return;
+  const openBtns = document.querySelectorAll(".open-login, #openLogin");
+  if (!modal || !openBtns.length) return;
   const closeBtn = document.getElementById("closeLogin");
   const form = document.getElementById("homeLoginForm");
   const err = document.getElementById("homeLoginError");
@@ -305,7 +305,7 @@ document.getElementById("year").textContent = new Date().getFullYear();
     document.body.classList.remove("no-scroll");
     err.hidden = true;
   }
-  openBtn.addEventListener("click", open);
+  openBtns.forEach(b => b.addEventListener("click", open));
   closeBtn.addEventListener("click", close);
   modal.addEventListener("click", e => { if (e.target === modal) close(); });
   addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) close(); });
