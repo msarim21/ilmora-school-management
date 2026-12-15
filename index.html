@@ -25,7 +25,7 @@
   </nav>
   <div class="header-actions">
     <button class="icon-btn" id="themeToggle" aria-label="Switch theme" title="Light / dark theme">◐</button>
-    <a class="btn btn-ghost" href="/app">Log in</a>
+    <button class="btn btn-ghost" id="openLogin" type="button">Log in</button>
     <a class="btn btn-primary" href="#demo">Book a free demo</a>
   </div>
 </header>
@@ -241,6 +241,23 @@
 </footer>
 
 <button id="toTop" aria-label="Back to top">↑</button>
+
+<!-- Dashboard login: same page, no separate page -->
+<div class="login-modal-backdrop" id="loginModal" hidden>
+  <div class="login-modal" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+    <button class="login-close" id="closeLogin" type="button" aria-label="Close">✕</button>
+    <div class="brand login-brand"><span class="brand-mark"><svg viewBox="0 0 64 64"><path d="M14 46V20l18-9 18 9v26L32 38z"/></svg></span><span>Ilmora</span></div>
+    <h2 id="loginTitle">Dashboard login</h2>
+    <p class="muted">Super Admin, School Admin, Teacher, Parent ya Student — sab yahin se login karein.</p>
+    <form id="homeLoginForm">
+      <label>Email<input type="email" id="homeEmail" required autocomplete="username" placeholder="you@school.edu"></label>
+      <label>Password<input type="password" id="homePassword" required autocomplete="current-password" placeholder="••••••••"></label>
+      <p class="form-error" id="homeLoginError" hidden></p>
+      <button class="btn btn-primary btn-block" type="submit" id="homeLoginBtn">Log in to dashboard</button>
+    </form>
+    <p class="muted small">Account nahi hai? <a href="#demo" id="loginToDemo">Free demo maangein</a></p>
+  </div>
+</div>
 <script src="assets/js/app.js"></script>
 </body>
 </html>

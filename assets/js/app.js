@@ -285,3 +285,54 @@ const toTop = document.getElementById("toTop");
 addEventListener("scroll", () => toTop.classList.toggle("show", scrollY > 600), { passive: true });
 toTop.addEventListener("click", () => scrollTo({ top: 0, behavior: "smooth" }));
 document.getElementById("year").textContent = new Date().getFullYear();
+
+/* ---- Same-page dashboard login ---- */
+(function () {
+  const modal = document.getElementById("loginModal");
+  const openBtn = document.getElementById("openLogin");
+  if (!modal || !openBtn) return;
+  const closeBtn = document.getElementById("closeLogin");
+  const form = document.getElementById("homeLoginForm");
+  const err = document.getElementById("homeLoginError");
+  const btn = document.getElementById("homeLoginBtn");
+  function open() {
+    modal.hidden = false;
+    document.body.classList.add("no-scroll");
+    setTimeout(() => document.getElementById("homeEmail").focus(), 50);
+  }
+  function close() {
+    modal.hidden = true;
+    document.body.classList.remove("no-scroll");
+    err.hidden = true;
+  }
+  openBtn.addEventListener("click", open);
+  closeBtn.addEventListener("click", close);
+  modal.addEventListener("click", e => { if (e.target === modal) close(); });
+  addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) close(); });
+  document.getElementById("loginToDemo").addEventListener("click", close);
+  if (location.hash === "#login") open();
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    err.hidden = true;
+    btn.disabled = true;
+    btn.textContent = "Logging in…";
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: document.getElementById("homeEmail").value.trim(),
+          password: document.getElementById("homePassword").value,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Login failed. Check email and password.");
+      location.href = "/app";
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+      btn.disabled = false;
+      btn.textContent = "Log in to dashboard";
+    }
+  });
+})();

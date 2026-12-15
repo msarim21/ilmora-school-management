@@ -296,3 +296,18 @@ input,select,textarea{font-size:16px} /* prevents iOS auto-zoom on focus */
   *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
   .reveal{opacity:1;transform:none}
 }
+
+/* Same-page dashboard login modal */
+.login-modal-backdrop{position:fixed;inset:0;background:rgba(5,25,17,.55);backdrop-filter:blur(3px);z-index:90;display:grid;place-items:center;padding:1rem}
+.login-modal-backdrop[hidden]{display:none!important}
+.login-modal{position:relative;background:var(--surface);color:var(--text);width:min(430px,100%);border-radius:22px;padding:2rem 1.8rem;box-shadow:0 30px 70px rgba(0,0,0,.3);max-height:92dvh;overflow:auto}
+.login-close{position:absolute;top:.8rem;right:.8rem;width:40px;height:40px;border:none;border-radius:50%;background:var(--surface-2);color:var(--text);font-size:1rem;cursor:pointer}
+.login-brand{margin-bottom:.6rem}
+.login-modal h2{margin:.2rem 0 .4rem}
+.login-modal form{display:grid;gap:.9rem;margin:1.1rem 0}
+.login-modal label{display:grid;gap:.35rem;font-weight:600;font-size:.92rem}
+.login-modal input{padding:.8rem .95rem;border:1.5px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);width:100%}
+.login-modal input:focus{border-color:var(--brand);outline:none}
+.btn-block{width:100%}
+.form-error{background:#fdecec;color:#b3261e;border-radius:10px;padding:.65rem .85rem;margin:0;font-size:.9rem}
+@media(max-width:560px){.login-modal-backdrop{padding:0;align-items:end}.login-modal{border-radius:22px 22px 0 0;padding:1.6rem 1.25rem 2rem}}
