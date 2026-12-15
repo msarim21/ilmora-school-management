@@ -91,22 +91,10 @@ async function enterApp() {
   show("dashboard");
 }
 async function setupSchoolPicker() {
+  // No school picker: Super Admin never enters a school's data.
   const picker = $("#schoolPicker");
-  if (user.role !== "super_admin") { picker.hidden = true; return; }
-  const { rows } = await api("/api/schools");
-  schools = rows;
-  picker.innerHTML = `<option value="">🌐 All schools (overview)</option>` +
-    rows.map(sc => `<option value="${sc.id}" ${String(sc.id) === selectedSchoolId ? "selected" : ""}>
-      🏫 ${esc(sc.name)}${sc.status === "Suspended" ? " (suspended)" : ""}</option>`).join("");
-  picker.hidden = false;
-  picker.onchange = () => {
-    selectedSchoolId = picker.value;
-    try { localStorage.setItem("ilmora-school-id", selectedSchoolId); } catch (_) {}
-    toast(selectedSchoolId
-      ? `Now managing: ${schools.find(x => String(x.id) === selectedSchoolId)?.name || "school"}`
-      : "All schools overview");
-    show(current);
-  };
+  if (picker) picker.hidden = true;
+  selectedSchoolId = "";
 }
 function buildNav() {
   let html = `<p class="side-group">Overview</p>
@@ -120,9 +108,9 @@ function buildNav() {
   html += `<p class="side-group">System</p>`;
   if (user.role === "super_admin")
     html += `<button class="side-link" data-page="schools">🏫 Schools (Super Admin)</button>`;
-  if (["super_admin", "admin", "teacher"].includes(user.role))
+  if (["admin", "teacher"].includes(user.role))
     html += `<button class="side-link" data-page="reports">📊 Reports</button>`;
-  if (user.role === "super_admin" || user.role === "admin")
+  if (user.role === "admin")
     html += `<button class="side-link" data-page="users">🔐 Users & Roles</button>`;
   if (user.role === "super_admin")
     html += `<button class="side-link" data-page="demo-requests">📩 Demo Requests</button>`;
@@ -152,6 +140,41 @@ function show(page) {
 /* ---------- dashboard ---------- */
 async function renderDashboard() {
   const d = await api("/api/dashboard");
+  if (user.role === "super_admin") {
+    const t = d.totals;
+    $("#appContent").innerHTML = `
+    <div class="stat-grid">
+      <div class="stat-card"><span>Total Schools</span><strong>${t.schools}</strong><small>${t.active} active · ${t.suspended} stopped</small></div>
+      <div class="stat-card"><span>Total Students Registered</span><strong>${t.students}</strong><small>all schools combined</small></div>
+      <div class="stat-card"><span>Active Schools</span><strong>${t.active}</strong><small>services running</small></div>
+      <div class="stat-card"><span>Stopped Schools</span><strong>${t.suspended}</strong><small>services band</small></div>
+    </div>
+    <div class="panel"><h3>🏫 Schools</h3>
+      <p class="muted">Super Admin sirf schools banata hai aur har school ke total registered students dekh sakta hai. School ke andar ki detail (student record, fees waghera) sirf us school ke Admin ke paas hoti hai.</p>
+      <div class="toolbar">
+        <button class="btn btn-primary" onclick="show('schools')">＋ Create a school</button>
+        <button class="btn btn-outline" onclick="show('demo-requests')">📩 Demo requests (${d.demoRequests})</button>
+      </div>
+      <div class="table-wrap"><table><tr><th>School</th><th>City</th><th>Students Registered</th><th>Status</th><th></th></tr>
+      ${d.schools.map(sc => `<tr><td><b>${esc(sc.name)}</b><br><small class="muted">${esc(sc.code || "")}</small></td>
+        <td>${esc(sc.city || "—")}</td><td><b>${sc.students}</b></td>
+        <td><span class="badge">${esc(sc.status)}</span></td>
+        <td class="row-actions">${sc.status === "Active"
+          ? `<button data-stop-school="${sc.id}">⛔ Stop services</button>`
+          : `<button data-start-school="${sc.id}">▶ Start services</button>`}</td></tr>`).join("")}
+      </table></div>
+    </div>`;
+    const setStatus = async (id, status) => {
+      await api(`/api/schools/${id}`, { method: "PUT", body: JSON.stringify({ status }) });
+      toast(status === "Suspended" ? "School services band kar di gayi hain ⛔" : "School services start ho gayi hain ✓");
+      renderDashboard();
+    };
+    document.querySelectorAll("[data-stop-school]").forEach(b =>
+      b.addEventListener("click", () => { if (confirm("Is school ki saari services band kar dein? School ke tamam users login nahi kar sakenge.")) setStatus(b.dataset.stopSchool, "Suspended"); }));
+    document.querySelectorAll("[data-start-school]").forEach(b =>
+      b.addEventListener("click", () => setStatus(b.dataset.startSchool, "Active")));
+    return;
+  }
   const att = d.attendanceToday;
   $("#appContent").innerHTML = `
     <div class="stat-grid">
@@ -170,47 +193,11 @@ async function renderDashboard() {
       </div>
       <p class="muted">Every module in the left menu is live: add, edit, search and delete records — everything is saved in the database.</p>
     </div>
-    ${d.schools ? `<div class="panel"><h3>🏫 All schools — Super Admin overview</h3>
-      <div class="table-wrap"><table><tr><th>School</th><th>City</th><th>Students</th><th>Teachers</th><th>Users</th><th>Fees billed</th><th>Status</th><th></th></tr>
-      ${d.schools.map(sc => `<tr><td><b>${esc(sc.name)}</b><br><small class="muted">${esc(sc.code || "")}</small></td>
-        <td>${esc(sc.city || "—")}</td><td>${sc.students}</td><td>${sc.teachers}</td><td>${sc.users}</td>
-        <td>${money(sc.fees_billed)}</td><td><span class="badge">${esc(sc.status)}</span></td>
-        <td class="row-actions"><button data-enter-school="${sc.id}">Manage →</button></td></tr>`).join("")}
-      </table></div>
-      <p class="muted">Pick a school from the top bar (or Manage →) to work inside that school only. Each school's data stays separate.</p></div>` : ""}
     ${d.recentActivity.length ? `<div class="panel"><h3>Recent activity</h3>
       <div class="table-wrap"><table><tr><th>When</th><th>User</th><th>Action</th><th>Module</th></tr>
       ${d.recentActivity.map(a => `<tr><td>${esc(String(a.created_at).slice(0, 16).replace("T", " "))}</td>
         <td>${esc(a.user_email)}</td><td><span class="badge">${esc(a.action)}</span></td><td>${esc(a.resource)}</td></tr>`).join("")}
       </table></div></div>` : ""}`;
-  document.querySelectorAll("[data-enter-school]").forEach(b => b.addEventListener("click", () => {
-    selectedSchoolId = b.dataset.enterSchool;
-    try { localStorage.setItem("ilmora-school-id", selectedSchoolId); } catch (_) {}
-    setupSchoolPicker().then(() => show("dashboard"));
-  }));
-}
-
-/* ---------- generic module screen ---------- */
-const WRITE = { super_admin: "*", admin: "*", teacher: ["attendance","homework","results","exams","timetable","notices","suggestions"],
-  parent: ["suggestions"], student: ["suggestions"] };
-const canWrite = id => WRITE[user.role] === "*" || (WRITE[user.role] || []).includes(id);
-
-async function renderResource(resource, search = "") {
-  const writable = canWrite(resource.id);
-  $("#appContent").innerHTML = `
-    <div class="panel">
-      <div class="toolbar">
-        <label class="search-box">🔍 <input id="resSearch" type="search" placeholder="Search ${esc(resource.name.toLowerCase())}…" value="${esc(search)}"></label>
-        ${writable ? `<button class="btn btn-primary" id="addBtn">＋ Add record</button>` : `<span class="badge">View only for your role</span>`}
-        <button class="btn btn-outline" id="csvBtn">⬇ Export CSV</button>
-      </div>
-      <div id="resTable"><p class="empty">Loading…</p></div>
-    </div>`;
-  let timer;
-  $("#resSearch").addEventListener("input", e => {
-    clearTimeout(timer);
-    timer = setTimeout(() => renderResource(resource, e.target.value), 350);
-  });
   if (writable) $("#addBtn").addEventListener("click", () => openForm(resource, null));
   $("#csvBtn").addEventListener("click", () => exportCsv(resource));
 
@@ -324,21 +311,20 @@ async function renderSchools() {
     </div>
     <div class="panel"><h3>All schools (${rows.length})</h3>
       <div class="table-wrap"><table>
-        <tr><th>School</th><th>City</th><th>Plan</th><th>Students</th><th>Users</th><th>Status</th><th></th></tr>
+        <tr><th>School</th><th>City</th><th>Plan</th><th>Students Registered</th><th>Status</th><th></th></tr>
         ${rows.map(sc => `<tr>
           <td><b>${esc(sc.name)}</b><br><small class="muted">${esc(sc.code || "")}</small></td>
           <td>${esc(sc.city || "—")}</td><td>${esc(sc.plan || "Standard")}</td>
-          <td>${sc.students}</td><td>${sc.users}</td>
+          <td><b>${sc.students}</b></td>
           <td><span class="badge">${esc(sc.status)}</span></td>
           <td class="row-actions">
-            <button data-manage="${sc.id}">Manage →</button>
             ${sc.status === "Active"
-              ? `<button data-suspend="${sc.id}">Suspend</button>`
-              : `<button data-activate="${sc.id}">Activate</button>`}
+              ? `<button data-suspend="${sc.id}">⛔ Stop services</button>`
+              : `<button data-activate="${sc.id}">▶ Start services</button>`}
             <button class="danger" data-delete-school="${sc.id}" data-name="${esc(sc.name)}">Delete</button>
           </td></tr>`).join("")}
       </table></div>
-      <p class="muted">Suspending a school blocks all its users from logging in. Deleting removes the school and all its data permanently.</p>
+      <p class="muted">Stop services = school ke tamam users foran login nahi kar sakenge aur un ki saari services band ho jayengi. Delete karne se school aur us ka saara data hamesha ke liye khatam ho jayega.</p>
     </div>`;
   $("#schoolForm").addEventListener("submit", async e => {
     e.preventDefault();
@@ -348,79 +334,6 @@ async function renderSchools() {
       toast(`School created ✓ (${r.code})`);
       await setupSchoolPicker(); renderSchools();
     } catch (err) { const el = $("#schoolError"); el.textContent = err.message; el.hidden = false; }
-  });
-  document.querySelectorAll("[data-manage]").forEach(b => b.addEventListener("click", () => {
-    selectedSchoolId = b.dataset.manage;
-    try { localStorage.setItem("ilmora-school-id", selectedSchoolId); } catch (_) {}
-    setupSchoolPicker().then(() => show("dashboard"));
-  }));
-  const setStatus = async (id, status) => {
-    await api(`/api/schools/${id}`, { method: "PUT", body: JSON.stringify({ status }) });
-    toast(status === "Suspended" ? "School suspended — its users cannot log in" : "School activated ✓");
-    await setupSchoolPicker(); renderSchools();
-  };
-  document.querySelectorAll("[data-suspend]").forEach(b =>
-    b.addEventListener("click", () => setStatus(b.dataset.suspend, "Suspended")));
-  document.querySelectorAll("[data-activate]").forEach(b =>
-    b.addEventListener("click", () => setStatus(b.dataset.activate, "Active")));
-  document.querySelectorAll("[data-delete-school]").forEach(b => b.addEventListener("click", async () => {
-    if (!confirm(`Delete "${b.dataset.name}" and ALL its data permanently?`)) return;
-    await api(`/api/schools/${b.dataset.deleteSchool}`, { method: "DELETE" });
-    if (selectedSchoolId === b.dataset.deleteSchool) selectedSchoolId = "";
-    toast("School deleted"); await setupSchoolPicker(); renderSchools();
-  }));
-}
-
-async function renderReports() {
-  const r = await api("/api/reports");
-  const table = (title, heads, rows) => `<div class="panel"><h3>${title}</h3>
-    ${rows.length ? `<div class="table-wrap"><table><tr>${heads.map(h => `<th>${h}</th>`).join("")}</tr>${rows.join("")}</table></div>`
-      : `<p class="empty">No data yet.</p>`}</div>`;
-  $("#appContent").innerHTML = `<div class="report-grid">
-    ${table("Students by class", ["Class", "Students"],
-      r.byClass.map(x => `<tr><td>${esc(x.class_name)}</td><td>${x.students}</td></tr>`))}
-    ${table("Fees by status", ["Status", "Challans", "Amount"],
-      r.feeByStatus.map(x => `<tr><td><span class="badge">${esc(x.status)}</span></td><td>${x.challans}</td><td>${money(x.amount)}</td></tr>`))}
-    ${table("Attendance by status", ["Status", "Records"],
-      r.attendanceByStatus.map(x => `<tr><td>${esc(x.status)}</td><td>${x.records}</td></tr>`))}
-    ${table("Income vs expense", ["Type", "Amount"],
-      r.incomeExpense.map(x => `<tr><td>${esc(x.type)}</td><td>${money(x.amount)}</td></tr>`))}
-  </div>`;
-}
-async function renderUsers() {
-  const { rows } = await api("/api/users");
-  $("#appContent").innerHTML = `
-    <div class="panel"><h3>Add a user</h3>
-      <form id="userForm" class="toolbar">
-        <label class="search-box"><input name="name" required placeholder="Full name"></label>
-        <label class="search-box"><input name="email" type="email" required placeholder="Email"></label>
-        <label class="search-box"><input name="password" type="password" required minlength="8" placeholder="Password (8+)"></label>
-        <select name="role" class="btn btn-outline">
-          <option value="teacher">Teacher</option><option value="parent">Parent</option>
-          <option value="student">Student</option><option value="admin">School Admin</option>
-          ${user.role === "super_admin" ? `<option value="super_admin">Super Admin</option>` : ""}
-        </select>
-        ${user.role === "super_admin" ? `<select name="school_id" class="btn btn-outline">
-          <option value="">— Select school —</option>
-          ${schools.map(sc => `<option value="${sc.id}" ${String(sc.id) === selectedSchoolId ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}
-        </select>` : ""}
-        <button class="btn btn-primary" type="submit">＋ Create user</button>
-      </form>
-      <p class="form-error" id="userError" hidden></p>
-    </div>
-    <div class="panel"><h3>All users</h3><div class="table-wrap"><table>
-      <tr><th>Name</th><th>Email</th><th>Role</th><th>School</th><th></th></tr>
-      ${rows.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td>
-        <td><span class="badge">${esc(u.role)}</span></td><td>${esc(u.school_name || "All schools")}</td>
-        <td class="row-actions">${u.id !== user.id ? `<button class="danger" data-del-user="${u.id}">Delete</button>` : ""}</td></tr>`).join("")}
-    </table></div></div>`;
-  $("#userForm").addEventListener("submit", async e => {
-    e.preventDefault();
-    try {
-      await api("/api/users", { method: "POST",
-        body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
-      toast("User created ✓"); renderUsers();
-    } catch (err) { const el = $("#userError"); el.textContent = err.message; el.hidden = false; }
   });
   document.querySelectorAll("[data-del-user]").forEach(b => b.addEventListener("click", async () => {
     if (!confirm("Delete this user?")) return;

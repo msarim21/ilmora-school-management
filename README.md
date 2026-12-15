@@ -55,14 +55,15 @@ live with add / edit / delete / search / CSV export:
 - **System:** Dashboard with live stats, Reports, Users & Roles, Demo Requests,
   activity log, change password
 
-**Multi-school (tenants):** one **Super Admin** controls every school —
-creates a school and its School Admin login in one step, suspends/activates
-access, deletes a school with all its data, and sees an all-schools overview.
-Each school's data is fully isolated: a school user can only ever see, edit or
-delete their own school's records (enforced in every API query by `school_id`).
-The Super Admin picks a school from the top bar to work inside it.
+**Multi-school (tenants):** one **Super Admin** only creates schools and
+their School Admin login, sees each school's **total registered students**
+count, and can stop/start a school's services at any time (stopping blocks
+all its users immediately). The Super Admin has **no access to any school's
+internal detail** — no student records, fees, users or reports (enforced in
+the API, not just hidden in the UI). Everything inside a school belongs to
+its **School Admin**. Each school's data is fully isolated by `school_id`.
 
-**Roles:** Super Admin (all schools) · School Admin (own school, everything) ·
+**Roles:** Super Admin (schools + student counts only) · School Admin (own school, everything) ·
 Teacher (attendance, homework, marks, exams…) · Parent & Student (view +
 suggestions). Sensitive modules (payroll, accounts) are hidden from parents/students.
 

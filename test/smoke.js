@@ -107,12 +107,23 @@ async function main() {
     const cityId = r.data.rows.find(x => x.code === "CITY").id;
 
     r = await call("GET", "/api/dashboard");
-    check("super admin global dashboard", r.data.scope === "all-schools" && Array.isArray(r.data.schools));
+    check("super admin dashboard = schools + student counts only",
+      r.data.scope === "super-admin" && Array.isArray(r.data.schools) &&
+      typeof r.data.totals.students === "number" && !("fees" in r.data) &&
+      r.data.schools.every(sc => "students" in sc && !("fees_billed" in sc) && !("teachers" in sc)));
     r = await call("GET", "/api/students", null, { "X-School-Id": String(cityId) });
-    check("city school has only its student", r.data.rows.length === 1 && r.data.rows[0].full_name === "Zainab Tariq");
+    check("super admin CANNOT see any school students", r.status === 403);
+    r = await call("GET", "/api/fees");
+    check("super admin CANNOT see fees", r.status === 403);
+    r = await call("GET", "/api/users");
+    check("super admin CANNOT see school users", r.status === 403);
+    r = await call("GET", "/api/reports");
+    check("super admin CANNOT see reports", r.status === 403);
+    r = await call("GET", "/api/modules");
+    check("super admin gets no modules", r.data.resources.length === 0);
     r = await call("POST", "/api/students",
-      { full_name: "No School Picked", admission_no: "X-1", class_name: "Class 1" });
-    check("super admin must pick school to add", r.status === 400);
+      { full_name: "Nope", admission_no: "X-1", class_name: "Class 1" });
+    check("super admin cannot add records in a school", r.status === 403);
 
     r = await call("POST", "/api/schools", { name: "Green Valley School", city: "Islamabad",
       admin_name: "GV Admin", admin_email: "admin@greenvalley.school", admin_password: "green12345" });

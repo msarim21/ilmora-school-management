@@ -18,13 +18,15 @@ const byId = Object.fromEntries(RESOURCES.map(r => [r.id, r]));
 
 /* Role permissions: which resources each role may write. Admin = everything. */
 const WRITE_ACCESS = {
-  super_admin: "*",
+  // Super Admin only creates schools and can stop their services.
+  // No access to any school's internal records (students, fees, etc.).
+  super_admin: [],
   admin: "*",
   teacher: ["attendance", "homework", "results", "exams", "timetable", "notices", "suggestions"],
   parent: ["suggestions"],
   student: ["suggestions"],
 };
-const READ_DENIED = { parent: ["payroll", "staff", "accounts"], student: ["payroll", "staff", "accounts", "fee_payments"] };
+const READ_DENIED = { super_admin: RESOURCES.map(r => r.id), parent: ["payroll", "staff", "accounts"], student: ["payroll", "staff", "accounts", "fee_payments"] };
 
 /* ---------- helpers ---------- */
 function sendJson(res, status, obj) {
@@ -80,10 +82,9 @@ function canWrite(user, resourceId) {
  * with no school picked, Super Admin sees global/overview data.
  */
 function scopeSchoolId(req, user, url) {
-  if (user.role !== "super_admin") return user.school_id;
-  const raw = req.headers["x-school-id"] || url.searchParams.get("school_id");
-  const n = Number(raw);
-  return raw && Number.isInteger(n) && n > 0 ? n : null;
+  // Super Admin never enters a school: no school scope, no internal data.
+  if (user.role === "super_admin") return null;
+  return user.school_id;
 }
 function cleanRecord(resource, body) {
   const out = {}, errors = [];
@@ -175,6 +176,10 @@ async function api(req, res, url) {
   }
 
   if (parts[1] === "modules") {
+    // Super Admin gets no modules: only schools + student counts.
+    if (user.role === "super_admin") {
+      return sendJson(res, 200, { categories: [], resources: [], role: user.role });
+    }
     return sendJson(res, 200, { categories: CATEGORIES, resources: RESOURCES, role: user.role });
   }
 
@@ -183,6 +188,24 @@ async function api(req, res, url) {
   const scopeParams = schoolId ? [schoolId] : [];
 
   if (parts[1] === "dashboard") {
+    if (user.role === "super_admin") {
+      // Only: schools, their status, and total registered students per school.
+      const schools = await db.all(`SELECT sc.id, sc.name, sc.code, sc.city, sc.plan, sc.status,
+        (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id) AS students
+        FROM schools sc ORDER BY sc.id`);
+      const norm = schools.map(sc => ({ ...sc, students: Number(sc.students) }));
+      return sendJson(res, 200, {
+        scope: "super-admin",
+        totals: {
+          schools: norm.length,
+          active: norm.filter(x => x.status === "Active").length,
+          suspended: norm.filter(x => x.status === "Suspended").length,
+          students: norm.reduce((a, x) => a + x.students, 0),
+        },
+        schools: norm,
+        demoRequests: Number((await db.get("SELECT COUNT(*) AS c FROM demo_requests")).c),
+      });
+    }
     const count = async t => Number((await db.get(
       `SELECT COUNT(*) AS c FROM ${t} WHERE ${scopeWhere}`, scopeParams)).c);
     const sum = async (t, col, extra = "") => Number((await db.get(
@@ -194,15 +217,7 @@ async function api(req, res, url) {
     const marked = Number((await db.get(
       `SELECT COUNT(*) AS c FROM attendance WHERE ${scopeWhere} AND date = ?`,
       [...scopeParams, today])).c);
-    let schoolsOverview = null;
-    if (user.role === "super_admin" && !schoolId) {
-      schoolsOverview = await db.all(`SELECT sc.*,
-        (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id) AS students,
-        (SELECT COUNT(*) FROM teachers te WHERE te.school_id = sc.id) AS teachers,
-        (SELECT COUNT(*) FROM users us WHERE us.school_id = sc.id) AS users,
-        (SELECT COALESCE(SUM(amount),0) FROM fees fe WHERE fe.school_id = sc.id) AS fees_billed
-        FROM schools sc ORDER BY sc.id`);
-    }
+    const schoolsOverview = null;
     return sendJson(res, 200, {
       scope: schoolId ? "school" : "all-schools",
       school_id: schoolId,
@@ -218,16 +233,15 @@ async function api(req, res, url) {
           scopeParams)).c),
       },
       schools: schoolsOverview,
-      demoRequests: user.role === "super_admin"
-        ? Number((await db.get("SELECT COUNT(*) AS c FROM demo_requests")).c) : null,
-      recentActivity: (user.role === "super_admin" || user.role === "admin")
+      demoRequests: null,
+      recentActivity: user.role === "admin"
         ? await db.all(`SELECT * FROM activity_log WHERE ${scopeWhere} ORDER BY id DESC LIMIT 10`, scopeParams)
         : [],
     });
   }
 
   if (parts[1] === "reports") {
-    if (!["super_admin", "admin", "teacher"].includes(user.role)) {
+    if (!["admin", "teacher"].includes(user.role)) {
       return sendJson(res, 403, { error: "Not allowed for your role." });
     }
     const byClass = await db.all(
@@ -245,9 +259,9 @@ async function api(req, res, url) {
   if (parts[1] === "schools") {
     if (method === "GET" && !parts[2]) {
       if (user.role === "super_admin") {
-        const rows = await db.all(`SELECT sc.*,
-          (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id) AS students,
-          (SELECT COUNT(*) FROM users us WHERE us.school_id = sc.id) AS users
+        const rows = await db.all(`SELECT sc.id, sc.name, sc.code, sc.city, sc.phone, sc.email,
+          sc.plan, sc.status, sc.created_at,
+          (SELECT COUNT(*) FROM students st WHERE st.school_id = sc.id) AS students
           FROM schools sc ORDER BY sc.id`);
         return sendJson(res, 200, { rows });
       }
@@ -313,14 +327,11 @@ async function api(req, res, url) {
   }
 
   if (parts[1] === "users") {
-    if (!["super_admin", "admin"].includes(user.role)) {
+    if (user.role !== "admin") {
       return sendJson(res, 403, { error: "Only admin can manage users." });
     }
     if (method === "GET") {
-      const rows = user.role === "super_admin"
-        ? await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, sc.name AS school_name, u.created_at
-                        FROM users u LEFT JOIN schools sc ON sc.id = u.school_id ORDER BY u.id`)
-        : await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, sc.name AS school_name, u.created_at
+      const rows = await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, sc.name AS school_name, u.created_at
                         FROM users u LEFT JOIN schools sc ON sc.id = u.school_id
                         WHERE u.school_id = ? ORDER BY u.id`, [user.school_id]);
       return sendJson(res, 200, { rows });
