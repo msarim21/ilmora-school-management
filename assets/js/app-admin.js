@@ -198,6 +198,25 @@ async function renderDashboard() {
       ${d.recentActivity.map(a => `<tr><td>${esc(String(a.created_at).slice(0, 16).replace("T", " "))}</td>
         <td>${esc(a.user_email)}</td><td><span class="badge">${esc(a.action)}</span></td><td>${esc(a.resource)}</td></tr>`).join("")}
       </table></div></div>` : ""}`;
+}
+
+/* ---------- generic module screen ---------- */
+const WRITE = { super_admin: [], admin: "*", teacher: ["attendance","homework","results","exams","timetable","notices","suggestions"],
+  parent: ["suggestions"], student: ["suggestions"] };
+async function renderResource(resource, search = "") {
+  const writable = WRITE[user.role] === "*" || (WRITE[user.role] || []).includes(resource.id);
+  $("#appContent").innerHTML = `
+    <div class="toolbar">
+      <div class="search-box"><input id="resSearch" type="search" placeholder="🔎 Search ${esc(resource.name)}…" value="${esc(search)}"></div>
+      ${writable ? `<button class="btn btn-primary" id="addBtn">＋ Add record</button>` : ""}
+      <button class="btn btn-outline" id="csvBtn">⬇ Export CSV</button>
+    </div>
+    <div class="panel" id="resTable"><p class="empty">Loading…</p></div>`;
+  let timer;
+  $("#resSearch").addEventListener("input", e => {
+    clearTimeout(timer);
+    timer = setTimeout(() => renderResource(resource, e.target.value.trim()), 300);
+  });
   if (writable) $("#addBtn").addEventListener("click", () => openForm(resource, null));
   $("#csvBtn").addEventListener("click", () => exportCsv(resource));
 
@@ -221,8 +240,10 @@ async function renderDashboard() {
     $("#resTable").querySelectorAll("[data-del]").forEach(b =>
       b.addEventListener("click", async () => {
         if (!confirm("Delete this record? This cannot be undone.")) return;
-        await api(`/api/${resource.id}/${b.dataset.del}`, { method: "DELETE" });
-        toast("Record deleted"); renderResource(resource, search);
+        try {
+          await api(`/api/${resource.id}/${b.dataset.del}`, { method: "DELETE" });
+          toast("Record deleted"); renderResource(resource, search);
+        } catch (err) { toast("Delete fail: " + err.message); }
       }));
   } catch (err) {
     $("#resTable").innerHTML = `<p class="empty">${esc(err.message)}</p>`;
@@ -289,7 +310,60 @@ addEventListener("keydown", e => {
 $("#modalClose").addEventListener("click", closeModal);
 $("#modal").addEventListener("click", e => { if (e.target === e.currentTarget) closeModal(); });
 
-/* ---------- reports / users / demo requests / settings ---------- */
+/* ---------- reports / users (school admin) ---------- */
+async function renderReports() {
+  const r = await api("/api/reports");
+  const table = (title, rows, cols) => `<div class="panel"><h3>${title}</h3>
+    ${rows.length ? `<div class="table-wrap"><table><tr>${cols.map(c => `<th>${c[0]}</th>`).join("")}</tr>
+      ${rows.map(row => `<tr>${cols.map(c => `<td>${esc(c[1](row))}</td>`).join("")}</tr>`).join("")}
+      </table></div>` : `<p class="empty">No data yet.</p>`}</div>`;
+  $("#appContent").innerHTML =
+    table("🎓 Students by class", r.byClass, [["Class", x => x.class_name || "—"], ["Students", x => x.students]]) +
+    table("🧾 Fees by status", r.feeByStatus, [["Status", x => x.status || "—"], ["Challans", x => x.challans], ["Amount", x => money(x.amount)]]) +
+    table("✅ Attendance by status", r.attendanceByStatus, [["Status", x => x.status || "—"], ["Records", x => x.records]]) +
+    table("💰 Income / expense", r.incomeExpense, [["Type", x => x.type || "—"], ["Amount", x => money(x.amount)]]);
+}
+async function renderUsers() {
+  const { rows } = await api("/api/users");
+  $("#appContent").innerHTML = `
+    <div class="panel"><h3>🔐 Add a user for your school</h3>
+      <form id="userForm" class="school-form">
+        <label>Name *<input name="name" required placeholder="Full name"></label>
+        <label>Email *<input name="email" type="email" required placeholder="user@school.edu.pk"></label>
+        <label>Password *<input name="password" type="text" required minlength="8" placeholder="8+ characters"></label>
+        <label>Role<select name="role">
+          <option value="teacher">Teacher</option><option value="admin">School Admin</option>
+          <option value="parent">Parent</option><option value="student">Student</option>
+        </select></label>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">＋ Create user</button></div>
+      </form>
+      <p class="form-error" id="userError" hidden></p>
+    </div>
+    <div class="panel"><h3>Users of your school (${rows.length})</h3>
+      <div class="table-wrap"><table>
+        <tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr>
+        ${rows.map(u => `<tr><td><b>${esc(u.name)}</b></td><td>${esc(u.email)}</td>
+          <td><span class="badge">${esc(u.role)}</span></td>
+          <td class="row-actions">${u.id !== user.id
+            ? `<button class="danger" data-del-user="${u.id}">Delete</button>` : ""}</td></tr>`).join("")}
+      </table></div>
+    </div>`;
+  $("#userForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    try {
+      await api("/api/users", { method: "POST",
+        body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      toast("User created ✓"); renderUsers();
+    } catch (err) { const el = $("#userError"); el.textContent = err.message; el.hidden = false; }
+  });
+  document.querySelectorAll("[data-del-user]").forEach(b => b.addEventListener("click", async () => {
+    if (!confirm("Delete this user?")) return;
+    try {
+      await api(`/api/users/${b.dataset.delUser}`, { method: "DELETE" });
+      toast("User deleted"); renderUsers();
+    } catch (err) { toast("Error: " + err.message); }
+  }));
+}
 
 /* ---------- schools (Super Admin) ---------- */
 async function renderSchools() {
@@ -335,11 +409,33 @@ async function renderSchools() {
       await setupSchoolPicker(); renderSchools();
     } catch (err) { const el = $("#schoolError"); el.textContent = err.message; el.hidden = false; }
   });
-  document.querySelectorAll("[data-del-user]").forEach(b => b.addEventListener("click", async () => {
-    if (!confirm("Delete this user?")) return;
-    await api(`/api/users/${b.dataset.delUser}`, { method: "DELETE" });
-    toast("User deleted"); renderUsers();
-  }));
+  const setStatus = async (id, status) => {
+    try {
+      await api(`/api/schools/${id}`, { method: "PUT", body: JSON.stringify({ status }) });
+      toast(status === "Suspended" ? "School services band kar di gayi hain ⛔" : "School services start ho gayi hain ✓");
+      renderSchools();
+    } catch (err) { toast("Error: " + err.message); }
+  };
+  document.querySelectorAll("[data-suspend]").forEach(b =>
+    b.addEventListener("click", () => {
+      if (confirm("Is school ki saari services band kar dein? School ke tamam users login nahi kar sakenge."))
+        setStatus(b.dataset.suspend, "Suspended");
+    }));
+  document.querySelectorAll("[data-activate]").forEach(b =>
+    b.addEventListener("click", () => setStatus(b.dataset.activate, "Active")));
+  document.querySelectorAll("[data-delete-school]").forEach(b =>
+    b.addEventListener("click", async () => {
+      if (!confirm(`"${b.dataset.name}" aur us ka SAARA data hamesha ke liye delete kar dein? Ye wapas nahi ayega.`)) return;
+      b.disabled = true; b.textContent = "Deleting…";
+      try {
+        await api(`/api/schools/${b.dataset.deleteSchool}`, { method: "DELETE" });
+        toast("School delete ho gaya ✓");
+        renderSchools();
+      } catch (err) {
+        b.disabled = false; b.textContent = "Delete";
+        toast("Delete fail: " + err.message);
+      }
+    }));
 }
 async function renderDemoRequests() {
   const { rows } = await api("/api/demo-requests");

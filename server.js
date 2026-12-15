@@ -274,26 +274,42 @@ async function api(req, res, url) {
     if (method === "POST") {
       const b = await readBody(req);
       if (!b.name || !String(b.name).trim()) return sendJson(res, 400, { error: "School name is required." });
+      // Validate EVERYTHING before inserting, so a bad request never
+      // leaves an orphan school without its admin.
+      const adminEmail = b.admin_email ? String(b.admin_email).trim().toLowerCase() : null;
+      if (adminEmail && String(b.admin_password || "").length < 8) {
+        return sendJson(res, 400, { error: "School admin password must be at least 8 characters." });
+      }
+      if (b.admin_password && !adminEmail) {
+        return sendJson(res, 400, { error: "School admin email is required with a password." });
+      }
       const code = String(b.code || b.name).toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24);
+      if (await db.get("SELECT id FROM schools WHERE code = ?", [code])) {
+        return sendJson(res, 400, { error: "A school with this name/code already exists." });
+      }
+      if (adminEmail && await db.get("SELECT id FROM users WHERE email = ?", [adminEmail])) {
+        return sendJson(res, 400, { error: "School admin email already exists. Use a different email." });
+      }
+      let schoolId = null;
       try {
         const r = await db.run(
           "INSERT INTO schools (name, code, city, phone, email, plan, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
           [b.name.trim(), code, b.city || null, b.phone || null, b.email || null,
            b.plan || "Standard", "Active", now(), now()]);
+        schoolId = r.lastID;
         let adminUser = null;
-        if (b.admin_email && b.admin_password) {
-          if (String(b.admin_password).length < 8) {
-            return sendJson(res, 400, { error: "School admin password must be at least 8 characters.", school_id: r.lastID });
-          }
+        if (adminEmail) {
           const u = await db.run(
             "INSERT INTO users (name, email, password_hash, role, school_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-            [b.admin_name || `${b.name} Admin`, String(b.admin_email).trim().toLowerCase(),
-             hashPassword(b.admin_password), "admin", r.lastID, now(), now()]);
+            [b.admin_name || `${b.name} Admin`, adminEmail,
+             hashPassword(b.admin_password), "admin", schoolId, now(), now()]);
           adminUser = u.lastID;
         }
-        await logActivity(user, "create-school", "schools", r.lastID, r.lastID);
-        return sendJson(res, 201, { ok: true, id: r.lastID, code, admin_user_id: adminUser });
+        await logActivity(user, "create-school", "schools", schoolId, schoolId);
+        return sendJson(res, 201, { ok: true, id: schoolId, code, admin_user_id: adminUser });
       } catch (e) {
+        // Roll back the school if admin creation failed: no orphans.
+        if (schoolId) { try { await db.run("DELETE FROM schools WHERE id = ?", [schoolId]); } catch (_) {} }
         return sendJson(res, 400, { error: "Could not create school — code or admin email may already exist." });
       }
     }
@@ -315,13 +331,20 @@ async function api(req, res, url) {
     if (method === "DELETE" && sid) {
       const school = await db.get("SELECT * FROM schools WHERE id = ?", [sid]);
       if (!school) return sendJson(res, 404, { error: "School not found." });
-      for (const r of RESOURCES) await db.run(`DELETE FROM ${r.id} WHERE school_id = ?`, [sid]);
+      // Delete in dependency order: module data, activity, sessions, users, school.
+      let deletedRecords = 0;
+      for (const r of RESOURCES) {
+        const rr = await db.run(`DELETE FROM ${r.id} WHERE school_id = ?`, [sid]);
+        deletedRecords += Number(rr.changes || 0);
+      }
+      await db.run("DELETE FROM activity_log WHERE school_id = ?", [sid]);
       const schoolUsers = await db.all("SELECT id FROM users WHERE school_id = ?", [sid]);
       for (const u of schoolUsers) await db.run("DELETE FROM sessions WHERE user_id = ?", [u.id]);
       await db.run("DELETE FROM users WHERE school_id = ?", [sid]);
-      await db.run("DELETE FROM schools WHERE id = ?", [sid]);
-      await logActivity(user, "delete-school", "schools", sid, sid);
-      return sendJson(res, 200, { ok: true });
+      const gone = await db.run("DELETE FROM schools WHERE id = ?", [sid]);
+      if (!gone.changes) return sendJson(res, 404, { error: "School not found." });
+      await logActivity(user, "delete-school", "schools", sid, null);
+      return sendJson(res, 200, { ok: true, deleted_records: deletedRecords, deleted_users: schoolUsers.length });
     }
     return sendJson(res, 405, { error: "Method not allowed." });
   }
