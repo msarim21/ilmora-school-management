@@ -258,6 +258,13 @@ navToggle.addEventListener("click", () => {
   navToggle.setAttribute("aria-expanded", String(open));
 });
 mainNav.querySelectorAll("a").forEach(a => a.addEventListener("click", () => mainNav.classList.remove("open")));
+addEventListener("keydown", e => { if (e.key === "Escape") mainNav.classList.remove("open"); });
+document.addEventListener("click", e => {
+  if (mainNav.classList.contains("open") && !e.target.closest(".site-header")) {
+    mainNav.classList.remove("open");
+    navToggle.setAttribute("aria-expanded", "false");
+  }
+});
 
 const observer = new IntersectionObserver(entries => {
   entries.forEach(entry => {

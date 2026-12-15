@@ -60,7 +60,23 @@ $("#logoutBtn").addEventListener("click", async () => {
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   location.reload();
 });
-$("#sideToggle").addEventListener("click", () => $(".app-side").classList.toggle("open"));
+function setSidebar(open) {
+  $(".app-side").classList.toggle("open", open);
+  document.body.classList.toggle("no-scroll", open && innerWidth <= 900);
+  let bd = document.querySelector(".side-backdrop");
+  if (open && innerWidth <= 900) {
+    if (!bd) {
+      bd = document.createElement("div");
+      bd.className = "side-backdrop";
+      bd.addEventListener("click", () => setSidebar(false));
+      document.body.appendChild(bd);
+    }
+    bd.hidden = false;
+  } else if (bd) bd.hidden = true;
+}
+$("#sideToggle").addEventListener("click", () =>
+  setSidebar(!$(".app-side").classList.contains("open")));
+addEventListener("resize", () => { if (innerWidth > 900) setSidebar(false); });
 
 /* ---------- shell ---------- */
 async function enterApp() {
@@ -98,7 +114,7 @@ function buildNav() {
   for (const cat of modules.categories) {
     html += `<p class="side-group">${esc(cat.title)}</p>`;
     for (const r of modules.resources.filter(x => x.cat === cat.id)) {
-      html += `<button class="side-link" data-page="${r.id}">${r.icon} ${esc(r.name)}</button>`;
+      html += `<button class="side-link" data-page="${r.id}"><span class="side-ico">${r.icon}</span>${esc(r.name)}</button>`;
     }
   }
   html += `<p class="side-group">System</p>`;
@@ -113,7 +129,7 @@ function buildNav() {
   html += `<button class="side-link" data-page="settings">⚙️ My Settings</button>`;
   $("#sideNav").innerHTML = html;
   $("#sideNav").querySelectorAll(".side-link").forEach(b =>
-    b.addEventListener("click", () => { $(".app-side").classList.remove("open"); show(b.dataset.page); }));
+    b.addEventListener("click", () => { setSidebar(false); show(b.dataset.page); }));
 }
 function show(page) {
   current = page;
@@ -262,6 +278,7 @@ function openForm(resource, record) {
       <button type="submit" class="btn btn-primary">${record ? "Save changes" : "Add record"}</button>
     </div>`;
   $("#modal").hidden = false;
+  document.body.classList.add("no-scroll");
   $("#cancelBtn").addEventListener("click", closeModal);
   form.onsubmit = async e => {
     e.preventDefault();
@@ -275,7 +292,13 @@ function openForm(resource, record) {
     }
   };
 }
-function closeModal() { $("#modal").hidden = true; }
+function closeModal() {
+  $("#modal").hidden = true;
+  document.body.classList.remove("no-scroll");
+}
+addEventListener("keydown", e => {
+  if (e.key === "Escape") { closeModal(); setSidebar(false); }
+});
 $("#modalClose").addEventListener("click", closeModal);
 $("#modal").addEventListener("click", e => { if (e.target === e.currentTarget) closeModal(); });
 
