@@ -1,4 +1,4 @@
-# Ilmora — School & College Management System
+# EduAstra — School & College Management System
 
 A complete, full-stack school & college management system for single campuses
 and educational groups in Pakistan: public website + admin app + REST API +
@@ -11,7 +11,7 @@ database, all in one service. Deploy it on Railway with a few clicks.
    → select **ilmora-school-management**. Railway detects Node.js and deploys it.
 3. **Add the database** — pick one:
    - **Postgres (recommended):** in the project, click **＋ New → Database → PostgreSQL**.
-     Railway sets `DATABASE_URL` automatically and Ilmora uses it. Then redeploy the app service.
+     Railway sets `DATABASE_URL` automatically and EduAstra uses it. Then redeploy the app service.
    - **Built-in SQLite:** no plugin needed. Add a **Volume** to the app service mounted at
      `/data` and set variable `DATABASE_PATH=/data/ilmora.db` so data survives redeploys.
 4. In the app service → **Variables**, set:

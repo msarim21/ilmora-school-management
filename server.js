@@ -1,6 +1,6 @@
 "use strict";
 /**
- * Ilmora — School & College Management System (full stack)
+ * EduAstra — School & College Management System (full stack)
  * Public website + admin app + REST API + database in one Node service.
  * Deploy: Railway (Deploy from GitHub) — see README.md.
  */
@@ -170,7 +170,7 @@ async function api(req, res, url) {
   const method = req.method;
 
   if (parts[1] === "health") {
-    return sendJson(res, 200, { ok: true, app: "Ilmora", database: db.usePostgres() ? "postgresql" : "sqlite", time: now() });
+    return sendJson(res, 200, { ok: true, app: "EduAstra", database: db.usePostgres() ? "postgresql" : "sqlite", time: now() });
   }
 
   if (parts[1] === "demo-requests" && method === "POST") {
@@ -726,7 +726,7 @@ function serveStatic(req, res, url) {
   const file = path.join(ROOT, p);
   if (file !== ROOT && !file.startsWith(ROOT + path.sep)) { res.writeHead(403); return res.end("Forbidden"); }
   fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404, { "Content-Type": "text/html" }); return res.end("<h1>404 — Page not found</h1><p><a href='/'>Go to Ilmora home</a></p>"); }
+    if (err) { res.writeHead(404, { "Content-Type": "text/html" }); return res.end("<h1>404 — Page not found</h1><p><a href='/'>Go to EduAstra home</a></p>"); }
     res.writeHead(200, { "Content-Type": (MIME[path.extname(file)] || "application/octet-stream") + "; charset=utf-8" });
     res.end(data);
   });
@@ -746,6 +746,6 @@ async function main() {
     }
   });
   server.listen(PORT, () => console.log(
-    `Ilmora running on port ${PORT} · database: ${db.usePostgres() ? "PostgreSQL (DATABASE_URL)" : "SQLite file"}`));
+    `EduAstra running on port ${PORT} · database: ${db.usePostgres() ? "PostgreSQL (DATABASE_URL)" : "SQLite file"}`));
 }
 main().catch(e => { console.error("Failed to start:", e); process.exit(1); });

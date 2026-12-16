@@ -191,7 +191,7 @@ updatePrice();
 /* ---------- FAQ ---------- */
 const FAQS = [
   ["Do we need to buy modules separately?", "No. Every plan includes all 33 modules — students, fees, exams, transport, library, payroll and everything else. New modules are added at no extra cost."],
-  ["We have more than one campus. Can Ilmora handle that?", "Yes. Each campus keeps its own staff, classes, timetable and fee plans, while management gets a group-wide view and side-by-side campus comparison."],
+  ["We have more than one campus. Can EduAstra handle that?", "Yes. Each campus keeps its own staff, classes, timetable and fee plans, while management gets a group-wide view and side-by-side campus comparison."],
   ["Can parents really use it on a simple phone?", "Yes. The parent portal is made for phones first: attendance, fees, results and notices in a few taps, with one account for all their children."],
   ["How long does setup take?", "Most schools are ready within days. A 12-step setup guide walks you through it, students can be imported from a file, and our team helps you in the free demo and onboarding."],
   ["Is our student data safe?", "Each institution's data is separated from every other, access is role-based, connections are encrypted, and every change is kept in an activity log. Your data stays yours — ask for a copy anytime."],
