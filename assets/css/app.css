@@ -153,3 +153,10 @@ body.no-scroll{overflow:hidden}
 .panel{border-radius:16px}
 .badge{font-weight:700}
 tbody tr:hover{background:rgba(11,122,92,.04)}
+
+/* EduAstra app: deep pine professional */
+:root{--brand:#1e3a32}
+.btn-primary{background:#1e3a32;box-shadow:none}
+.stat-card,.panel{box-shadow:none;border:1px solid #e2eae5}
+.badge{background:#e7f1eb;color:#1e3a32}
+table th{background:#f2f5f4}
