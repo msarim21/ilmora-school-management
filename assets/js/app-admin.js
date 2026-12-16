@@ -210,11 +210,15 @@ async function renderDashboard() {
     const todayAtt = attR.rows.filter(a => String(a.date).slice(0, 10) === today);
     $("#appContent").innerHTML = `
     <div class="stat-grid">
-      <div class="stat-card"><span>Students</span><strong>${stR.rows.length}</strong><small>in your school</small></div>
+      <div class="stat-card"><span>Students</span><strong>${stR.rows.length}</strong><small>in your assigned classes</small></div>
       <div class="stat-card"><span>Attendance Today</span><strong>${todayAtt.length}</strong><small>marked today</small></div>
       <div class="stat-card"><span>Homework</span><strong>${hwR.rows.length}</strong><small>assigned</small></div>
       <div class="stat-card"><span>Exams</span><strong>${exR.rows.length}</strong><small>scheduled</small></div>
     </div>
+    ${!user.assigned_classes ? `<div class="panel" style="border:2px solid #d97706">
+      <h3>⚠️ Aap ko abhi koi class assign nahi hui</h3>
+      <p>Is liye students 0 nazar aa rahe hain. School Admin ko kahein: <b>Users &amp; Roles</b> mein ja kar aap ke account par class assign karein (masalan <b>Class 8-B</b>). Class assign hote hi us class ke bachay yahan nazar ayenge.</p>
+    </div>` : `<div class="panel"><p class="muted">Aap ki classes: <b>${esc(user.assigned_classes)}</b></p></div>`}
     <div class="panel"><h3>Teacher quick actions</h3>
       <div class="toolbar">
         <button class="btn btn-primary" onclick="show('attendance')">✅ Daily attendance sheet</button>
@@ -234,6 +238,17 @@ async function renderDashboard() {
       <div class="stat-card"><span>Teachers</span><strong>${d.teachers}</strong><small>active records</small></div>
       <div class="stat-card"><span>Attendance today</span><strong>${att.percent === null ? "—" : att.percent + "%"}</strong><small>${att.present} present of ${att.marked} marked</small></div>
       <div class="stat-card"><span>Fees collected</span><strong>${money(d.fees.collected)}</strong><small>of ${money(d.fees.billed)} billed · ${d.fees.unpaid} unpaid challan(s)</small></div>
+    </div>
+    <div class="panel"><h3>🚀 School setup — ye steps order se karein</h3>
+      <p>${d.classes ? "✅" : "1️⃣"} <b>Classes</b> banayein (masalan Class 8, Section B) — abhi ${d.classes || 0} hain
+        <button class="btn btn-outline" onclick="show('classes')">Classes kholein</button></p>
+      <p>${d.students ? "✅" : "2️⃣"} <b>Students</b> mein bachay register karein class + section ke sath — abhi ${d.students} hain
+        <button class="btn btn-outline" onclick="show('students')">Students kholein</button></p>
+      <p>${d.teachers ? "✅" : "3️⃣"} <b>Teachers</b> ke record banayein — abhi ${d.teachers} hain
+        <button class="btn btn-outline" onclick="show('teachers')">Teachers kholein</button></p>
+      <p>4️⃣ <b>Users &amp; Roles</b> mein teacher/student/parent ke login banayein — teacher ko us ki class lazmi assign karein, warna teacher ko 0 students dikhenge.
+        <button class="btn btn-outline" onclick="show('users')">Users kholein</button></p>
+      <p class="muted">Note: sirf login account banane se student register nahi hota — pehle Students mein record, phir us ka login.</p>
     </div>
     <div class="panel"><h3>Quick actions</h3>
       <div class="toolbar">
@@ -451,7 +466,8 @@ async function renderReports() {
 async function renderUsers() {
   const { rows } = await api("/api/users");
   $("#appContent").innerHTML = `
-    <div class="panel"><h3>🔐 Add a user for your school</h3>
+    <div class="panel"><h3>🔐 Login Accounts — Add a user for your school</h3>
+      <p class="muted"><b>Note:</b> ye sirf <b>login account</b> hai. Student register karne ke liye pehle <b>Students</b> mein us ka record class + section ke sath banayein — yahan account banane se students ka count nahi barhta. Teacher banate waqt us ki class lazmi likhein (masalan Class 8-B).</p>
       <form id="userForm" class="school-form">
         <label>Name *<input name="name" required placeholder="Full name"></label>
         <label>Email *<input name="email" type="email" required placeholder="user@school.edu.pk"></label>
@@ -519,9 +535,9 @@ async function renderSchools() {
         <label>School name *<input name="name" required placeholder="e.g. Green Valley School"></label>
         <label>City<input name="city" placeholder="e.g. Lahore"></label>
         <label>Plan<select name="plan"><option>Standard</option><option>Professional</option><option>Enterprise</option></select></label>
-        <label>School admin name<input name="admin_name" placeholder="Principal / owner name"></label>
-        <label>School admin email<input name="admin_email" type="email" placeholder="admin@school.edu.pk"></label>
-        <label>School admin password<input name="admin_password" type="text" minlength="8" placeholder="8+ characters"></label>
+        <label>School admin name *<input name="admin_name" required placeholder="Principal / owner name"></label>
+        <label>School admin email *<input name="admin_email" type="email" required placeholder="admin@school.edu.pk"></label>
+        <label>School admin password *<input name="admin_password" type="password" required minlength="8" placeholder="8+ characters"></label>
         <div class="form-actions"><button class="btn btn-primary" type="submit">＋ Create school & access</button></div>
       </form>
       <p class="form-error" id="schoolError" hidden></p>

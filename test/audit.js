@@ -112,7 +112,7 @@ async function main() {
     check("parent no reports", (await par("GET", "/api/reports")).status === 403);
     r = await adm("GET", "/api/users");
     check("admin users own school only", r.status === 200 && r.data.rows.every(u => u.school_id === r.data.rows[0].school_id));
-    r = await adm("POST", "/api/users", { name: "Audit Teacher", email: "audit-teacher@test.pk", password: "audit12345", role: "teacher" });
+    r = await adm("POST", "/api/users", { name: "Audit Teacher", email: "audit-teacher@test.pk", password: "audit12345", role: "teacher", assigned_classes: "Class 8-B" });
     check("admin creates user", r.status === 201, JSON.stringify(r.data));
     const auditUserId = r.data.id;
     check("admin cannot create super_admin", (await adm("POST", "/api/users",
@@ -214,12 +214,10 @@ async function main() {
     r = await t8("POST", "/api/attendance/bulk", { date: "2026-12-17", class_name: "Class 8-B",
       records: [{ student_name: "Ali Raza", status: "Present" }, { student_name: "Hassan Tariq", status: "Present" }] });
     check("t8 bulk foreign student skipped", r.status === 200 && r.data.saved === 1, JSON.stringify(r.data));
-    // teacher with no class assigned sees nothing
-    await adm("POST", "/api/users", { name: "No Class Teacher", email: "noclass@test.pk", password: "noclass123", role: "teacher" });
-    const nc = client();
-    await nc("POST", "/api/auth/login", { email: "noclass@test.pk", password: "noclass123" });
-    r = await nc("GET", "/api/students");
-    check("teacher without class sees no students", r.data.rows.length === 0);
+    check("teacher without class rejected", (await adm("POST", "/api/users",
+      { name: "No Class Teacher", email: "noclass@test.pk", password: "noclass123", role: "teacher" })).status === 400);
+    check("school without admin rejected", (await sup("POST", "/api/schools",
+      { name: "No Admin School", city: "Sialkot" })).status === 400);
     // admin resets teacher password
     r = await adm("GET", "/api/users");
     const t8row = r.data.rows.find(u => u.email === "t8@test.pk");

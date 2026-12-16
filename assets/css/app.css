@@ -73,7 +73,7 @@ tr:hover td{background:var(--surface-2)}
   .stat-grid{grid-template-columns:repeat(2,1fr)}
   .report-grid{grid-template-columns:1fr}
   #recordForm{grid-template-columns:1fr}
-  #userChip{display:none}
+  #userChip{display:block;font-size:.78rem}
 }
 @media(min-width:901px){#sideToggle{display:none}}
 
@@ -143,3 +143,7 @@ body.no-scroll{overflow:hidden}
   .login-card{padding:1.4rem 1.15rem}
   table{min-width:520px}
 }
+
+.panel{overflow:hidden}
+.table-wrap{max-width:100%}
+@media (max-width:640px){table{min-width:0;width:100%}th,td{padding:.55rem .45rem;font-size:.88rem;word-break:break-word}}

@@ -287,7 +287,7 @@ async function api(req, res, url) {
     return sendJson(res, 200, {
       scope: schoolId ? "school" : "all-schools",
       school_id: schoolId,
-      students: await count("students"), teachers: await count("teachers"),
+      students: await count("students"), teachers: await count("teachers"), classes: await count("classes"),
       campuses: await count("campuses"), notices: await count("notices"),
       attendanceToday: { present, marked, percent: marked ? Math.round(present / marked * 100) : null },
       fees: {
@@ -343,11 +343,12 @@ async function api(req, res, url) {
       // Validate EVERYTHING before inserting, so a bad request never
       // leaves an orphan school without its admin.
       const adminEmail = b.admin_email ? String(b.admin_email).trim().toLowerCase() : null;
-      if (adminEmail && String(b.admin_password || "").length < 8) {
-        return sendJson(res, 400, { error: "School admin password must be at least 8 characters." });
+      const adminPw = String(b.admin_password || "").trim();
+      if (!adminEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(adminEmail)) {
+        return sendJson(res, 400, { error: "School Admin ki email lazmi hai — bina admin login ke school nahi banega." });
       }
-      if (b.admin_password && !adminEmail) {
-        return sendJson(res, 400, { error: "School admin email is required with a password." });
+      if (adminPw.length < 8) {
+        return sendJson(res, 400, { error: "School Admin password kam az kam 8 characters ka lazmi hai." });
       }
       const code = String(b.code || b.name).toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24);
       if (await db.get("SELECT id FROM schools WHERE code = ?", [code])) {
@@ -364,11 +365,11 @@ async function api(req, res, url) {
            b.plan || "Standard", "Active", now(), now()]);
         schoolId = r.lastID;
         let adminUser = null;
-        if (adminEmail) {
+        {
           const u = await db.run(
             "INSERT INTO users (name, email, password_hash, role, school_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
             [b.admin_name || `${b.name} Admin`, adminEmail,
-             hashPassword(b.admin_password), "admin", schoolId, now(), now()]);
+             hashPassword(adminPw), "admin", schoolId, now(), now()]);
           adminUser = u.lastID;
         }
         await logActivity(user, "create-school", "schools", schoolId, schoolId);
@@ -463,6 +464,9 @@ async function api(req, res, url) {
       if (!roles.includes(b.role)) return sendJson(res, 400, { error: `Role must be one of: ${roles.join(", ")}` });
       if (await db.get("SELECT id FROM users WHERE email = ?", [email])) {
         return sendJson(res, 409, { error: "Is email ka account pehle se hai. Dusri email use karein ya Users list se password reset karein." });
+      }
+      if (b.role === "teacher" && !String(b.assigned_classes || "").trim()) {
+        return sendJson(res, 400, { error: "Teacher ko class assign karna lazmi hai (masalan Class 8-B), warna teacher ko 0 students dikhenge." });
       }
       let linkedId = null, linkedName = null;
       if (b.role === "student" || b.role === "parent") {
