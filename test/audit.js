@@ -97,7 +97,7 @@ async function main() {
     check("teacher cannot write fees", (await tea("POST", "/api/fees", payload(RESOURCES.find(x => x.id === "fees")))).status === 403);
     check("teacher cannot write students", (await tea("POST", "/api/students", payload(RESOURCES.find(x => x.id === "students")))).status === 403);
     check("parent cannot read payroll", (await par("GET", "/api/payroll")).status === 403);
-    check("student cannot read fee_payments", (await stu("GET", "/api/fee_payments")).status === 403);
+    check("student own fee payments only", (await stu("GET", "/api/fee_payments")).status === 200);
     check("parent read-only no add anywhere", (await par("POST", "/api/suggestions", payload(RESOURCES.find(x => x.id === "suggestions")))).status === 403);
     check("student read-only no add anywhere", (await stu("POST", "/api/suggestions", payload(RESOURCES.find(x => x.id === "suggestions")))).status === 403);
     check("teacher no documents", (await tea("GET", "/api/documents")).status === 403);
@@ -139,15 +139,25 @@ async function main() {
     const FINANCE = ["fees", "fee_payments", "scholarships", "accounts", "payroll"];
     for (const f of FINANCE) {
       check(`teacher no finance ${f}`, (await tea("GET", `/api/${f}`)).status === 403);
-      check(`student no finance ${f}`, (await stu("GET", `/api/${f}`)).status === 403);
-      check(`parent no finance ${f}`, (await par("GET", `/api/${f}`)).status === 403);
       check(`admin finance ${f}`, (await adm("GET", `/api/${f}`)).status === 200);
     }
+    for (const f of ["scholarships", "accounts", "payroll"]) {
+      check(`student no finance ${f}`, (await stu("GET", `/api/${f}`)).status === 403);
+      check(`parent no finance ${f}`, (await par("GET", `/api/${f}`)).status === 403);
+    }
+    r = await stu("GET", "/api/fees");
+    check("student own fee challans only", r.status === 200 &&
+      r.data.rows.every(x => x.student_name === "Ali Raza"), JSON.stringify(r.data.rows.map(x=>x.student_name)));
+    r = await par("GET", "/api/fees");
+    check("parent own child fee challans only", r.status === 200 &&
+      r.data.rows.every(x => x.student_name === "Ali Raza"));
+    check("student cannot create challan", (await stu("POST", "/api/fees",
+      { student_name: "Ali Raza", challan_no: "X1", month: "2026-12", amount: 1 })).status === 403);
     for (const m of ["admissions", "guardians", "teachers", "staff", "transport", "hostel", "assets", "messages", "campuses", "policies", "setup_tasks"]) {
       check(`student denied ${m}`, (await stu("GET", `/api/${m}`)).status === 403);
     }
     r = await stu("GET", "/api/modules");
-    check("student menu only allowed", r.data.resources.every(x => !FINANCE.includes(x.id) && x.id !== "fees"));
+    check("student menu only allowed", r.data.resources.every(x => !["scholarships","accounts","payroll"].includes(x.id)));
     r = await tea("GET", "/api/modules");
     check("teacher menu no finance", r.data.resources.every(x => !FINANCE.includes(x.id)));
     // own-record isolation: Ali Raza attendance/results only
@@ -164,7 +174,8 @@ async function main() {
     check("new student login", (await fatima("POST", "/api/auth/login", { email: "fatima@test.pk", password: "fatima123" })).status === 200);
     r = await fatima("GET", "/api/attendance");
     check("fatima own attendance only", r.data.rows.length >= 1 && r.data.rows.every(a => a.student_name === "Fatima Noor"));
-    check("fatima no fees", (await fatima("GET", "/api/fees")).status === 403);
+    r = await fatima("GET", "/api/fees");
+    check("fatima own fees only", r.status === 200 && r.data.rows.every(x => x.student_name === "Fatima Noor"));
     // bulk attendance sheet by teacher
     r = await tea("POST", "/api/attendance/bulk", { date: "2026-12-16", class_name: "Class 8-B",
       records: [{ student_name: "Ali Raza", status: "Present" }, { student_name: "Fatima Noor", status: "Absent" }] });
@@ -228,8 +239,13 @@ async function main() {
     check("new teacher pw works", (await client()("POST", "/api/auth/login",
       { email: "t8@test.pk", password: "newt8pass1" })).status === 200);
     check("reset revokes sessions", (await t8("GET", "/api/auth/me")).status === 401);
-    check("student account needs real student record", (await adm("POST", "/api/users",
+    check("student account without class rejected", (await adm("POST", "/api/users",
       { name: "Ghost", email: "ghost@test.pk", password: "ghost12345", role: "student", linked_student: "Nobody Here" })).status === 400);
+    r = await adm("POST", "/api/users", { name: "New Kid", email: "newkid@test.pk", password: "newkid123",
+      role: "student", class_name: "Class 8", section: "B" });
+    check("student account auto-creates record", r.status === 201, JSON.stringify(r.data));
+    r = await adm("GET", "/api/students?search=New%20Kid");
+    check("auto-created student in Students list", r.data.rows.some(x => x.full_name === "New Kid" && x.section === "B"));
     check("student save needs section", (await adm("POST", "/api/students",
       { full_name: "No Section", class_name: "Class 8" })).status === 400);
     // ---- School lifecycle: create -> fill every module -> stop -> start -> DELETE ----

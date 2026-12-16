@@ -43,12 +43,12 @@ const READ_ALLOWED = {
             "exams", "results", "notices", "events", "polls", "suggestions",
             "library_books"],
   student: ["students", "attendance", "results", "homework", "timetable", "exams",
-            "classes", "notices", "events", "polls", "library_books"],
+            "classes", "notices", "events", "polls", "library_books", "fees", "fee_payments"],
   parent: ["students", "attendance", "results", "homework", "timetable", "exams",
-           "classes", "notices", "events", "polls", "library_books"],
+           "classes", "notices", "events", "polls", "library_books", "fees", "fee_payments"],
 };
 // Records a student/parent may only see for themselves (matched by name).
-const OWN_RECORDS = ["attendance", "results"];
+const OWN_RECORDS = ["attendance", "results", "fees", "fee_payments"];
 function canRead(user, resourceId) {
   const allowed = READ_ALLOWED[user.role] || [];
   return allowed === "*" || allowed.includes(resourceId);
@@ -470,12 +470,23 @@ async function api(req, res, url) {
       }
       let linkedId = null, linkedName = null;
       if (b.role === "student" || b.role === "parent") {
-        const st = b.linked_student_id
+        let st = b.linked_student_id
           ? await db.get("SELECT * FROM students WHERE id = ? AND school_id = ?", [b.linked_student_id, user.school_id])
           : await db.get("SELECT * FROM students WHERE full_name = ? AND school_id = ?",
               [b.linked_student || b.name, user.school_id]);
         if (!st) {
-          return sendJson(res, 400, { error: "First save this student's record with class and section in Students, then create the account." });
+          // Auto-create the student record so the profile always exists in
+          // Students and is linked to this login. Class + section required.
+          const cls = String(b.class_name || "").trim();
+          const sec = String(b.section || "").trim();
+          if (!cls || !sec) {
+            return sendJson(res, 400, { error: "Select the student from the list, or enter class and section so the student record can be created with the account." });
+          }
+          const admNo = "ADM-" + Date.now().toString().slice(-6);
+          const ins = await db.run(
+            "INSERT INTO students (school_id, full_name, admission_no, class_name, section, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            [user.school_id, String(b.name).trim(), admNo, cls, sec, "Active", now(), now()]);
+          st = await db.get("SELECT * FROM students WHERE id = ?", [ins.lastID]);
         }
         linkedId = st.id; linkedName = st.full_name;
       }
@@ -569,7 +580,7 @@ async function api(req, res, url) {
   const me = await resolveStudent(user);
   const myKey = me ? rowClassKey(me) : null;
   const teacherKeys = user.role === "teacher" ? assignedClassKeys(user) : [];
-  const CLASS_MODULES = ["students", "attendance", "results", "homework", "timetable", "exams", "classes"];
+  const CLASS_MODULES = ["students", "attendance", "results", "homework", "timetable", "exams", "classes", "fees", "fee_payments"];
   function rowVisible(row) {
     if (user.role === "admin") return true;
     const k = rowClassKey(row);
@@ -597,11 +608,13 @@ async function api(req, res, url) {
       const aud = user.role === "student" ? ["Everyone", "Students"] : ["Everyone", "Parents"];
       return aud.includes(row.audience || "Everyone");
     }
+    if (resource.id === "attendance" || resource.id === "results" ||
+        resource.id === "fees" || resource.id === "fee_payments") {
+      // Own records only: own attendance, results and fee challans.
+      return !!me && row.student_name === me.full_name;
+    }
     if (!CLASS_MODULES.includes(resource.id)) return true;
     if (!myKey || !k) return false; // unlinked account: fail closed
-    if (resource.id === "attendance" || resource.id === "results") {
-      return row.student_name === me.full_name && (k.key === myKey.key || !k.section);
-    }
     if (resource.id === "exams") return k.base === myKey.base && (!k.section || k.section === myKey.section);
     return k.key === myKey.key;
   }
@@ -701,14 +714,15 @@ async function api(req, res, url) {
 const MIME = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript",
   ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
   ".jpg": "image/jpeg", ".ico": "image/x-icon", ".md": "text/plain" };
-const BLOCKED = [/^\/src\//, /^\/data\//, /^\/test\//, /^\/\.git\//, /^\/server\.js$/,
-  /^\/package(-lock)?\.json$/, /^\/\.env/, /^\/README\.md$/, /^\/railway\.toml$/];
-
+// Allowlist only: homepage, app page and assets. Everything else 404,
+// including encoded traversal like /assets/..%2fsrc/seed.js
 function serveStatic(req, res, url) {
   let p = decodeURIComponent(url.pathname);
-  if (p === "/") p = "/index.html";
-  if (p === "/app") p = "/app.html";
-  if (BLOCKED.some(rx => rx.test(p))) { res.writeHead(404); return res.end("Not found"); }
+  if (p === "/" || p === "/index.html") p = "/index.html";
+  else if (p === "/app" || p === "/app.html") p = "/app.html";
+  else if (!p.startsWith("/assets/") || p.includes("..")) {
+    res.writeHead(404); return res.end("Not found");
+  }
   const file = path.join(ROOT, p);
   if (file !== ROOT && !file.startsWith(ROOT + path.sep)) { res.writeHead(403); return res.end("Forbidden"); }
   fs.readFile(file, (err, data) => {
