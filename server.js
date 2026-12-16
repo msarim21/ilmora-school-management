@@ -23,8 +23,8 @@ const WRITE_ACCESS = {
   super_admin: [],
   admin: "*",
   teacher: ["attendance", "homework", "results", "exams", "timetable", "notices", "suggestions"],
-  parent: ["suggestions"],
-  student: ["suggestions"],
+  parent: [],   // read-only: only view own child's details
+  student: [],  // read-only: only view own details
 };
 /**
  * Role-based access (least privilege):
@@ -41,11 +41,11 @@ const READ_ALLOWED = {
   admin: "*",
   teacher: ["students", "classes", "timetable", "attendance", "homework",
             "exams", "results", "notices", "events", "polls", "suggestions",
-            "library_books", "documents"],
+            "library_books"],
   student: ["students", "attendance", "results", "homework", "timetable", "exams",
-            "classes", "notices", "events", "polls", "suggestions", "library_books"],
+            "classes", "notices", "events", "polls", "library_books"],
   parent: ["students", "attendance", "results", "homework", "timetable", "exams",
-           "classes", "notices", "events", "polls", "suggestions", "library_books"],
+           "classes", "notices", "events", "polls", "library_books"],
 };
 // Records a student/parent may only see for themselves (matched by name).
 const OWN_RECORDS = ["attendance", "results"];
@@ -571,7 +571,11 @@ async function api(req, res, url) {
     const k = rowClassKey(row);
     if (user.role === "teacher") {
       if (resource.id === "suggestions") return row.sender_name === user.name;
-      if (resource.id === "notices") return ["Everyone", "Teachers", "Staff", ""].includes(row.audience || "Everyone");
+      if (resource.id === "notices") {
+        if (row.remove_date && String(row.remove_date).slice(0, 10) < now().slice(0, 10)) return false;
+        return ["Everyone", "Teachers", "Staff", ""].includes(row.audience || "Everyone");
+      }
+      if (resource.id === "polls") return ["Everyone", "Teachers", "Staff", ""].includes(row.audience || "Everyone");
       if (!CLASS_MODULES.includes(resource.id)) return true;
       if (!k) return false;
       // exams may be whole-grade (no section): match on grade
@@ -648,11 +652,16 @@ async function api(req, res, url) {
     return sendJson(res, 201, { ok: true, id: r.lastID, school_id: schoolId });
   }
   if (method === "PUT" && id) {
-    if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
+    if (user.role === "teacher") {
       const existing = await db.get(`SELECT * FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
       if (!existing || !rowVisible(existing)) return sendJson(res, 404, { error: "Record not found." });
+      if (resource.id === "suggestions" && existing.sender_name !== user.name) {
+        return sendJson(res, 403, { error: "Sirf apni suggestion edit kar sakte hain." });
+      }
     }
-    const { out, errors } = cleanRecord(resource, await readBody(req));
+    const putBody = await readBody(req);
+    if (resource.id === "suggestions" && user.role === "teacher") putBody.sender_name = user.name;
+    const { out, errors } = cleanRecord(resource, putBody);
     if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
       const k = classKey(out.class_name, out.section);
       if (!k || !teacherKeys.some(t => t.key === k.key || (!k.section && t.base === k.base))) {
@@ -669,9 +678,12 @@ async function api(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
   if (method === "DELETE" && id) {
-    if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
+    if (user.role === "teacher") {
       const existing = await db.get(`SELECT * FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
       if (!existing || !rowVisible(existing)) return sendJson(res, 404, { error: "Record not found." });
+      if (resource.id === "suggestions" && existing.sender_name !== user.name) {
+        return sendJson(res, 403, { error: "Sirf apni suggestion delete kar sakte hain." });
+      }
     }
     const r = await db.run(`DELETE FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
     if (!r.changes) return sendJson(res, 404, { error: "Record not found in this school." });

@@ -254,14 +254,14 @@ async function renderDashboard() {
 
 /* ---------- generic module screen ---------- */
 const WRITE = { super_admin: [], admin: "*", teacher: ["attendance","homework","results","exams","timetable","notices","suggestions"],
-  parent: ["suggestions"], student: ["suggestions"] };
+  parent: [], student: [] };
 async function renderResource(resource, search = "") {
   const writable = WRITE[user.role] === "*" || (WRITE[user.role] || []).includes(resource.id);
   $("#appContent").innerHTML = `
     <div class="toolbar">
       <div class="search-box"><input id="resSearch" type="search" placeholder="🔎 Search ${esc(resource.name)}…" value="${esc(search)}"></div>
       ${writable ? `<button class="btn btn-primary" id="addBtn">＋ Add record</button>` : ""}
-      <button class="btn btn-outline" id="csvBtn">⬇ Export CSV</button>
+      ${["admin","teacher"].includes(user.role) ? `<button class="btn btn-outline" id="csvBtn">⬇ Export CSV</button>` : ""}
     </div>
     <div class="panel" id="resTable"><p class="empty">Loading…</p></div>`;
   if (resource.id === "attendance" && ["admin", "teacher"].includes(user.role)) {
@@ -342,7 +342,8 @@ async function renderResource(resource, search = "") {
     timer = setTimeout(() => renderResource(resource, e.target.value.trim()), 300);
   });
   if (writable) $("#addBtn").addEventListener("click", () => openForm(resource, null));
-  $("#csvBtn").addEventListener("click", () => exportCsv(resource));
+  const csvBtn = $("#csvBtn");
+  if (csvBtn) csvBtn.addEventListener("click", () => exportCsv(resource));
 
   try {
     const { rows } = await api(`/api/${resource.id}?search=${encodeURIComponent(search)}`);
@@ -607,7 +608,8 @@ function renderSettings() {
     try {
       await api("/api/auth/change-password", { method: "POST",
         body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
-      toast("Password changed ✓"); e.target.reset();
+      toast("Password changed ✓ Dobara login karein.");
+      setTimeout(() => location.reload(), 800); e.target.reset();
     } catch (err) { const el = $("#pwError"); el.textContent = err.message; el.hidden = false; }
   });
 }

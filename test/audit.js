@@ -98,7 +98,10 @@ async function main() {
     check("teacher cannot write students", (await tea("POST", "/api/students", payload(RESOURCES.find(x => x.id === "students")))).status === 403);
     check("parent cannot read payroll", (await par("GET", "/api/payroll")).status === 403);
     check("student cannot read fee_payments", (await stu("GET", "/api/fee_payments")).status === 403);
-    check("parent writes suggestion", (await par("POST", "/api/suggestions", payload(RESOURCES.find(x => x.id === "suggestions")))).status === 201);
+    check("parent read-only no add anywhere", (await par("POST", "/api/suggestions", payload(RESOURCES.find(x => x.id === "suggestions")))).status === 403);
+    check("student read-only no add anywhere", (await stu("POST", "/api/suggestions", payload(RESOURCES.find(x => x.id === "suggestions")))).status === 403);
+    check("teacher no documents", (await tea("GET", "/api/documents")).status === 403);
+    check("student no suggestions screen", (await stu("GET", "/api/suggestions")).status === 403);
     check("parent cannot write fees", (await par("POST", "/api/fees", payload(RESOURCES.find(x => x.id === "fees")))).status === 403);
     // Dashboard/reports/users/demo for school admin
     r = await adm("GET", "/api/dashboard");

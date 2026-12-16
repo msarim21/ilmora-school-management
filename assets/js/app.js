@@ -210,7 +210,7 @@ document.querySelectorAll(".faq-q").forEach(btn => {
 
 /* ---------- Demo form ---------- */
 const form = document.getElementById("demoForm");
-form.addEventListener("submit", e => {
+form.addEventListener("submit", async e => {
   e.preventDefault();
   const data = Object.fromEntries(new FormData(form).entries());
   const error = document.getElementById("formError");
@@ -224,13 +224,14 @@ form.addEventListener("submit", e => {
     error.hidden = false; return;
   }
   error.hidden = true;
-  fetch("/api/demo-requests", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data) }).catch(() => {});
   try {
-    const saved = JSON.parse(localStorage.getItem("ilmora-demo-requests") || "[]");
-    saved.push({ ...data, at: new Date().toISOString() });
-    localStorage.setItem("ilmora-demo-requests", JSON.stringify(saved));
-  } catch (_) { /* storage unavailable — request still shown as received */ }
+    const res = await fetch("/api/demo-requests", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    if (!res.ok) throw new Error("failed");
+  } catch (_) {
+    error.textContent = "Request send nahi hui. Internet check karke dobara try karein.";
+    error.hidden = false; return;
+  }
   document.getElementById("successText").textContent =
     `Thank you, ${data.name.trim()}. We will WhatsApp you at ${data.phone.trim()} within one working day to schedule the demo for ${data.school.trim()}.`;
   form.hidden = true;
