@@ -229,7 +229,7 @@ form.addEventListener("submit", async e => {
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
     if (!res.ok) throw new Error("failed");
   } catch (_) {
-    error.textContent = "Request send nahi hui. Internet check karke dobara try karein.";
+    error.textContent = "Request could not be sent. Check your internet and try again.";
     error.hidden = false; return;
   }
   document.getElementById("successText").textContent =

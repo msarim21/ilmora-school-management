@@ -147,10 +147,10 @@ async function renderDashboard() {
       <div class="stat-card"><span>Total Schools</span><strong>${t.schools}</strong><small>${t.active} active · ${t.suspended} stopped</small></div>
       <div class="stat-card"><span>Total Students Registered</span><strong>${t.students}</strong><small>all schools combined</small></div>
       <div class="stat-card"><span>Active Schools</span><strong>${t.active}</strong><small>services running</small></div>
-      <div class="stat-card"><span>Stopped Schools</span><strong>${t.suspended}</strong><small>services band</small></div>
+      <div class="stat-card"><span>Stopped Schools</span><strong>${t.suspended}</strong><small>services stopped</small></div>
     </div>
     <div class="panel"><h3>🏫 Schools</h3>
-      <p class="muted">Super Admin sirf schools banata hai aur har school ke total registered students dekh sakta hai. School ke andar ki detail (student record, fees waghera) sirf us school ke Admin ke paas hoti hai.</p>
+      <p class="muted">The Super Admin only creates schools and sees each school's total registered students. Everything inside a school (student records, fees, etc.) belongs only to that school's Admin.</p>
       <div class="toolbar">
         <button class="btn btn-primary" onclick="show('schools')">＋ Create a school</button>
         <button class="btn btn-outline" onclick="show('demo-requests')">📩 Demo requests (${d.demoRequests})</button>
@@ -166,11 +166,11 @@ async function renderDashboard() {
     </div>`;
     const setStatus = async (id, status) => {
       await api(`/api/schools/${id}`, { method: "PUT", body: JSON.stringify({ status }) });
-      toast(status === "Suspended" ? "School services band kar di gayi hain ⛔" : "School services start ho gayi hain ✓");
+      toast(status === "Suspended" ? "School services stopped ⛔" : "School services started ✓");
       renderDashboard();
     };
     document.querySelectorAll("[data-stop-school]").forEach(b =>
-      b.addEventListener("click", () => { if (confirm("Is school ki saari services band kar dein? School ke tamam users login nahi kar sakenge.")) setStatus(b.dataset.stopSchool, "Suspended"); }));
+      b.addEventListener("click", () => { if (confirm("Stop all services for this school? None of its users will be able to log in.")) setStatus(b.dataset.stopSchool, "Suspended"); }));
     document.querySelectorAll("[data-start-school]").forEach(b =>
       b.addEventListener("click", () => setStatus(b.dataset.startSchool, "Active")));
     return;
@@ -194,9 +194,9 @@ async function renderDashboard() {
           <td><b>${esc(r.obtained_marks)}/${esc(r.total_marks)}</b></td><td><span class="badge">${esc(r.grade || "—")}</span></td></tr>`).join("")}
         </table></div>` : `<p class="empty">No results yet.</p>`}
     </div>
-    <div class="panel"><h3>👥 Meri class ke bachay (${clsR.rows.length})</h3>
+    <div class="panel"><h3>👥 My classmates (${clsR.rows.length})</h3>
       ${clsR.rows.length ? `<p>${clsR.rows.map(s => `<span class="badge">${esc(s.full_name)}</span>`).join(" ")}</p>`
-        : `<p class="empty">Classmates nahi mile — School Admin se apna account class se link karwayein.</p>`}
+        : `<p class="empty">No classmates found — ask the School Admin to link your account to your class.</p>`}
     </div>
     <div class="panel"><h3>🔔 Notices</h3>
       ${ntR.rows.length ? ntR.rows.slice(0, 5).map(n => `<p><b>${esc(n.title)}</b><br><span class="muted">${esc(n.message || "")}</span></p>`).join("") : `<p class="empty">No notices.</p>`}
@@ -216,9 +216,9 @@ async function renderDashboard() {
       <div class="stat-card"><span>Exams</span><strong>${exR.rows.length}</strong><small>scheduled</small></div>
     </div>
     ${!user.assigned_classes ? `<div class="panel" style="border:2px solid #d97706">
-      <h3>⚠️ Aap ko abhi koi class assign nahi hui</h3>
-      <p>Is liye students 0 nazar aa rahe hain. School Admin ko kahein: <b>Users &amp; Roles</b> mein ja kar aap ke account par class assign karein (masalan <b>Class 8-B</b>). Class assign hote hi us class ke bachay yahan nazar ayenge.</p>
-    </div>` : `<div class="panel"><p class="muted">Aap ki classes: <b>${esc(user.assigned_classes)}</b></p></div>`}
+      <h3>⚠️ No class has been assigned to you yet</h3>
+      <p>That is why students show 0. Ask the School Admin to assign a class to your account in <b>Users &amp; Roles</b> (e.g. <b>Class 8-B</b>). Once assigned, that class's students will appear here.</p>
+    </div>` : `<div class="panel"><p class="muted">Your classes: <b>${esc(user.assigned_classes)}</b></p></div>`}
     <div class="panel"><h3>Teacher quick actions</h3>
       <div class="toolbar">
         <button class="btn btn-primary" onclick="show('attendance')">✅ Daily attendance sheet</button>
@@ -227,7 +227,7 @@ async function renderDashboard() {
         <button class="btn btn-outline" onclick="show('exams')">📝 Exams</button>
         <button class="btn btn-outline" onclick="show('notices')">🔔 Notices</button>
       </div>
-      <p class="muted">Finance, fees aur budget sirf School Admin ke paas hai — teacher dashboard mein sirf teaching ka kaam hai.</p>
+      <p class="muted">Finance, fees and budget belong only to the School Admin — the teacher dashboard shows teaching work only.</p>
     </div>`;
     return;
   }
@@ -239,16 +239,16 @@ async function renderDashboard() {
       <div class="stat-card"><span>Attendance today</span><strong>${att.percent === null ? "—" : att.percent + "%"}</strong><small>${att.present} present of ${att.marked} marked</small></div>
       <div class="stat-card"><span>Fees collected</span><strong>${money(d.fees.collected)}</strong><small>of ${money(d.fees.billed)} billed · ${d.fees.unpaid} unpaid challan(s)</small></div>
     </div>
-    <div class="panel"><h3>🚀 School setup — ye steps order se karein</h3>
-      <p>${d.classes ? "✅" : "1️⃣"} <b>Classes</b> banayein (masalan Class 8, Section B) — abhi ${d.classes || 0} hain
-        <button class="btn btn-outline" onclick="show('classes')">Classes kholein</button></p>
-      <p>${d.students ? "✅" : "2️⃣"} <b>Students</b> mein bachay register karein class + section ke sath — abhi ${d.students} hain
-        <button class="btn btn-outline" onclick="show('students')">Students kholein</button></p>
-      <p>${d.teachers ? "✅" : "3️⃣"} <b>Teachers</b> ke record banayein — abhi ${d.teachers} hain
-        <button class="btn btn-outline" onclick="show('teachers')">Teachers kholein</button></p>
-      <p>4️⃣ <b>Users &amp; Roles</b> mein teacher/student/parent ke login banayein — teacher ko us ki class lazmi assign karein, warna teacher ko 0 students dikhenge.
-        <button class="btn btn-outline" onclick="show('users')">Users kholein</button></p>
-      <p class="muted">Note: sirf login account banane se student register nahi hota — pehle Students mein record, phir us ka login.</p>
+    <div class="panel"><h3>🚀 School setup — follow these steps in order</h3>
+      <p>${d.classes ? "✅" : "1️⃣"} <b>Classes</b>: create your classes (e.g. Class 8, Section B) — currently ${d.classes || 0} hain
+        <button class="btn btn-outline" onclick="show('classes')">Open Classes</button></p>
+      <p>${d.students ? "✅" : "2️⃣"} <b>Students</b>: register students with class + section — currently ${d.students} hain
+        <button class="btn btn-outline" onclick="show('students')">Open Students</button></p>
+      <p>${d.teachers ? "✅" : "3️⃣"} <b>Teachers</b>: create teacher records — currently ${d.teachers} hain
+        <button class="btn btn-outline" onclick="show('teachers')">Open Teachers</button></p>
+      <p>4️⃣ <b>Users &amp; Roles</b>: create teacher/student/parent logins — always assign the teacher a class, otherwise the teacher sees 0 students.
+        <button class="btn btn-outline" onclick="show('users')">Open Users</button></p>
+      <p class="muted">Note: creating a login alone does not register a student — first the record in Students, then the login.</p>
     </div>
     <div class="panel"><h3>Quick actions</h3>
       <div class="toolbar">
@@ -283,10 +283,10 @@ async function renderResource(resource, search = "") {
     const sheet = document.createElement("div");
     sheet.className = "panel";
     sheet.innerHTML = `<h3>✅ Daily attendance sheet</h3>
-      <p class="muted">Class select karo, har student ko Present/Absent/Late/Leave mark karo, ek hi save mein poori sheet lag jayegi.</p>
+      <p class="muted">Select the class, mark each student Present/Absent/Late/Leave, and save the whole sheet at once.</p>
       <div class="toolbar">
         <input type="date" id="sheetDate" value="${new Date().toISOString().slice(0, 10)}">
-        <select id="sheetClass"><option value="">— Class chunein —</option></select>
+        <select id="sheetClass"><option value="">— Select class —</option></select>
         <button class="btn btn-outline" id="sheetLoad" type="button">Load students</button>
         <button class="btn btn-outline" id="sheetAllPresent" type="button" hidden>✓ Mark all Present</button>
         <button class="btn btn-primary" id="sheetSave" type="button" hidden>Save attendance</button>
@@ -300,7 +300,7 @@ async function renderResource(resource, search = "") {
         const sel = sheet.querySelector("#sheetClass");
         const opts = [...new Set(classRows.map(c =>
           `${c.class_name}${c.section ? "-" + c.section : ""}`))];
-        sel.innerHTML = `<option value="">— Class chunein —</option>` +
+        sel.innerHTML = `<option value="">— Select class —</option>` +
           opts.map(o => `<option>${esc(o)}</option>`).join("");
         if (opts.length === 1) sel.value = opts[0];
       } catch (_) {}
@@ -311,7 +311,7 @@ async function renderResource(resource, search = "") {
     sheet.querySelector("#sheetLoad").addEventListener("click", async () => {
       try {
         const cls = sheet.querySelector("#sheetClass").value.trim();
-        if (!cls) return toast("Pehle class chunein");
+        if (!cls) return toast("Select a class first");
         const [{ rows }, att] = await Promise.all([
           api("/api/students?limit=1000"), api("/api/attendance?limit=1000")]);
         const date = sheet.querySelector("#sheetDate").value;
@@ -330,8 +330,8 @@ async function renderResource(resource, search = "") {
                  ${["Present","Absent","Late","Leave"].map(o =>
                    `<option ${marked[s.full_name] === o ? "selected" : ""}>${o}</option>`).join("")}
                </select></td></tr>`).join("")}</table></div>
-             ${Object.keys(marked).length ? `<p class="muted">Pehle se marked hai — edit karke dobara save kar sakte hain.</p>` : ""}`
-          : `<p class="empty">Is class mein koi student nahi mila. Class ka naam check karo.</p>`;
+             ${Object.keys(marked).length ? `<p class="muted">Already marked — you can edit and save again.</p>` : ""}`
+          : `<p class="empty">No students found in this class. Check the class name.</p>`;
         sheet.querySelector("#sheetSave").hidden = !sheetStudents.length;
         sheet.querySelector("#sheetAllPresent").hidden = !sheetStudents.length;
       } catch (err) { toast("Error: " + err.message); }
@@ -346,7 +346,7 @@ async function renderResource(resource, search = "") {
       try {
         const r = await api("/api/attendance/bulk", { method: "POST",
           body: JSON.stringify({ date, class_name: className, records }) });
-        toast(`Attendance save ho gayi ✓ (${r.saved} students)`);
+        toast(`Attendance saved ✓ (${r.saved} students)`);
         renderResource(resource, search);
       } catch (err) { toast("Error: " + err.message); }
     });
@@ -467,13 +467,13 @@ async function renderUsers() {
   const { rows } = await api("/api/users");
   $("#appContent").innerHTML = `
     <div class="panel"><h3>🔐 Login Accounts — Add a user for your school</h3>
-      <p class="muted"><b>Note:</b> ye sirf <b>login account</b> hai. Student register karne ke liye pehle <b>Students</b> mein us ka record class + section ke sath banayein — yahan account banane se students ka count nahi barhta. Teacher banate waqt us ki class lazmi likhein (masalan Class 8-B).</p>
+      <p class="muted"><b>Note:</b> this is only a <b>login account</b>. To register a student, first create the record with class + section in <b>Students</b> — creating an account here does not increase the student count. When creating a teacher, always enter their class (e.g. Class 8-B).</p>
       <form id="userForm" class="school-form">
         <label>Name *<input name="name" required placeholder="Full name"></label>
         <label>Email *<input name="email" type="email" required placeholder="user@school.edu.pk"></label>
         <label>Password *<input name="password" type="password" required minlength="8" placeholder="8+ characters" autocomplete="new-password"></label>
-        <label>Student select karein (student/parent ke liye)<select name="linked_student_id" id="linkedStudentSelect"><option value="">— Student chunein —</option></select></label>
-        <label>Teacher ki classes (teacher ke liye)<input name="assigned_classes" placeholder="e.g. Class 8-B, Class 10-A"></label>
+        <label>Select student (for student/parent)<select name="linked_student_id" id="linkedStudentSelect"><option value="">— Select student —</option></select></label>
+        <label>Teacher's classes (for teacher)<input name="assigned_classes" placeholder="e.g. Class 8-B, Class 10-A"></label>
         <label>Role<select name="role">
           <option value="teacher">Teacher</option><option value="admin">School Admin</option>
           <option value="parent">Parent</option><option value="student">Student</option>
@@ -495,7 +495,7 @@ async function renderUsers() {
   try {
     const { rows: studs } = await api("/api/students?limit=1000");
     const sel = $("#linkedStudentSelect");
-    if (sel) sel.innerHTML = `<option value="">— Student chunein —</option>` +
+    if (sel) sel.innerHTML = `<option value="">— Select student —</option>` +
       studs.map(s => `<option value="${s.id}">${esc(s.full_name)} — ${esc(s.class_name)}${s.section ? "-" + esc(s.section) : ""}</option>`).join("");
   } catch (_) {}
   document.querySelectorAll("[data-reset-user]").forEach(b => b.addEventListener("click", async () => {
@@ -504,7 +504,7 @@ async function renderUsers() {
     try {
       await api(`/api/users/${b.dataset.resetUser}/reset-password`, { method: "POST",
         body: JSON.stringify({ password: pw }) });
-      toast("Password reset ho gaya ✓ User ko naya password bata dein, purana login band ho gaya hai.");
+      toast("Password reset ✓ Tell the user the new password; the old login no longer works.");
     } catch (err) { toast("Error: " + err.message); }
   }));
   $("#userForm").addEventListener("submit", async e => {
@@ -557,7 +557,7 @@ async function renderSchools() {
             <button class="danger" data-delete-school="${sc.id}" data-name="${esc(sc.name)}">Delete</button>
           </td></tr>`).join("")}
       </table></div>
-      <p class="muted">Stop services = school ke tamam users foran login nahi kar sakenge aur un ki saari services band ho jayengi. Delete karne se school aur us ka saara data hamesha ke liye khatam ho jayega.</p>
+      <p class="muted">Stop services = all of the school's users are blocked from logging in immediately. Delete removes the school and all its data permanently.</p>
     </div>`;
   $("#schoolForm").addEventListener("submit", async e => {
     e.preventDefault();
@@ -571,24 +571,24 @@ async function renderSchools() {
   const setStatus = async (id, status) => {
     try {
       await api(`/api/schools/${id}`, { method: "PUT", body: JSON.stringify({ status }) });
-      toast(status === "Suspended" ? "School services band kar di gayi hain ⛔" : "School services start ho gayi hain ✓");
+      toast(status === "Suspended" ? "School services stopped ⛔" : "School services started ✓");
       renderSchools();
     } catch (err) { toast("Error: " + err.message); }
   };
   document.querySelectorAll("[data-suspend]").forEach(b =>
     b.addEventListener("click", () => {
-      if (confirm("Is school ki saari services band kar dein? School ke tamam users login nahi kar sakenge."))
+      if (confirm("Stop all services for this school? None of its users will be able to log in."))
         setStatus(b.dataset.suspend, "Suspended");
     }));
   document.querySelectorAll("[data-activate]").forEach(b =>
     b.addEventListener("click", () => setStatus(b.dataset.activate, "Active")));
   document.querySelectorAll("[data-delete-school]").forEach(b =>
     b.addEventListener("click", async () => {
-      if (!confirm(`"${b.dataset.name}" aur us ka SAARA data hamesha ke liye delete kar dein? Ye wapas nahi ayega.`)) return;
+      if (!confirm(`"${b.dataset.name}" and ALL its data permanently? This cannot be undone.`)) return;
       b.disabled = true; b.textContent = "Deleting…";
       try {
         await api(`/api/schools/${b.dataset.deleteSchool}`, { method: "DELETE" });
-        toast("School delete ho gaya ✓");
+        toast("School deleted ✓");
         renderSchools();
       } catch (err) {
         b.disabled = false; b.textContent = "Delete";
@@ -624,7 +624,7 @@ function renderSettings() {
     try {
       await api("/api/auth/change-password", { method: "POST",
         body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
-      toast("Password changed ✓ Dobara login karein.");
+      toast("Password changed ✓ Please log in again.");
       setTimeout(() => location.reload(), 800); e.target.reset();
     } catch (err) { const el = $("#pwError"); el.textContent = err.message; el.hidden = false; }
   });

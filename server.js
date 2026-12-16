@@ -345,10 +345,10 @@ async function api(req, res, url) {
       const adminEmail = b.admin_email ? String(b.admin_email).trim().toLowerCase() : null;
       const adminPw = String(b.admin_password || "").trim();
       if (!adminEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(adminEmail)) {
-        return sendJson(res, 400, { error: "School Admin ki email lazmi hai — bina admin login ke school nahi banega." });
+        return sendJson(res, 400, { error: "School Admin email is required — a school cannot be created without its admin login." });
       }
       if (adminPw.length < 8) {
-        return sendJson(res, 400, { error: "School Admin password kam az kam 8 characters ka lazmi hai." });
+        return sendJson(res, 400, { error: "School Admin password must be at least 8 characters." });
       }
       const code = String(b.code || b.name).toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24);
       if (await db.get("SELECT id FROM schools WHERE code = ?", [code])) {
@@ -463,10 +463,10 @@ async function api(req, res, url) {
       const roles = ["admin", "teacher", "parent", "student"];
       if (!roles.includes(b.role)) return sendJson(res, 400, { error: `Role must be one of: ${roles.join(", ")}` });
       if (await db.get("SELECT id FROM users WHERE email = ?", [email])) {
-        return sendJson(res, 409, { error: "Is email ka account pehle se hai. Dusri email use karein ya Users list se password reset karein." });
+        return sendJson(res, 409, { error: "An account with this email already exists. Use a different email or reset its password from the Users list." });
       }
       if (b.role === "teacher" && !String(b.assigned_classes || "").trim()) {
-        return sendJson(res, 400, { error: "Teacher ko class assign karna lazmi hai (masalan Class 8-B), warna teacher ko 0 students dikhenge." });
+        return sendJson(res, 400, { error: "Assigning a class to the teacher is required (e.g. Class 8-B), otherwise the teacher will see 0 students." });
       }
       let linkedId = null, linkedName = null;
       if (b.role === "student" || b.role === "parent") {
@@ -475,7 +475,7 @@ async function api(req, res, url) {
           : await db.get("SELECT * FROM students WHERE full_name = ? AND school_id = ?",
               [b.linked_student || b.name, user.school_id]);
         if (!st) {
-          return sendJson(res, 400, { error: "Pehle Students mein is bachay ka record class ke sath save karein, phir us ka account banayein." });
+          return sendJson(res, 400, { error: "First save this student's record with class and section in Students, then create the account." });
         }
         linkedId = st.id; linkedName = st.full_name;
       }
@@ -524,7 +524,7 @@ async function api(req, res, url) {
     if (user.role === "teacher") {
       const mine = assignedClassKeys(user);
       if (!sheetKey || !mine.some(k => k.key === sheetKey.key)) {
-        return sendJson(res, 403, { error: "Ye class aap ko assign nahi hai. School Admin se apni class assign karwayein." });
+        return sendJson(res, 403, { error: "This class is not assigned to you. Ask the School Admin to assign your class." });
       }
     }
     // Every student on the sheet must belong to this class in this school.
@@ -644,7 +644,7 @@ async function api(req, res, url) {
     if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
       const k = classKey(out.class_name, out.section);
       if (!k || !teacherKeys.some(t => t.key === k.key || (!k.section && t.base === k.base))) {
-        return sendJson(res, 403, { error: "Ye class aap ko assign nahi hai." });
+        return sendJson(res, 403, { error: "This class is not assigned to you." });
       }
     }
     if (errors.length) return sendJson(res, 400, { error: errors.join(". ") });
@@ -660,7 +660,7 @@ async function api(req, res, url) {
       const existing = await db.get(`SELECT * FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
       if (!existing || !rowVisible(existing)) return sendJson(res, 404, { error: "Record not found." });
       if (resource.id === "suggestions" && existing.sender_name !== user.name) {
-        return sendJson(res, 403, { error: "Sirf apni suggestion edit kar sakte hain." });
+        return sendJson(res, 403, { error: "You can only edit your own suggestion." });
       }
     }
     const putBody = await readBody(req);
@@ -669,7 +669,7 @@ async function api(req, res, url) {
     if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
       const k = classKey(out.class_name, out.section);
       if (!k || !teacherKeys.some(t => t.key === k.key || (!k.section && t.base === k.base))) {
-        return sendJson(res, 403, { error: "Ye class aap ko assign nahi hai." });
+        return sendJson(res, 403, { error: "This class is not assigned to you." });
       }
     }
     if (errors.length) return sendJson(res, 400, { error: errors.join(". ") });
@@ -686,7 +686,7 @@ async function api(req, res, url) {
       const existing = await db.get(`SELECT * FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
       if (!existing || !rowVisible(existing)) return sendJson(res, 404, { error: "Record not found." });
       if (resource.id === "suggestions" && existing.sender_name !== user.name) {
-        return sendJson(res, 403, { error: "Sirf apni suggestion delete kar sakte hain." });
+        return sendJson(res, 403, { error: "You can only delete your own suggestion." });
       }
     }
     const r = await db.run(`DELETE FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
