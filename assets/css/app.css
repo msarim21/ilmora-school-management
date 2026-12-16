@@ -148,12 +148,8 @@ body.no-scroll{overflow:hidden}
 .table-wrap{max-width:100%}
 @media (max-width:640px){table{min-width:560px}th,td{padding:.6rem .7rem;font-size:.92rem;white-space:nowrap}td{white-space:normal;min-width:110px}th{white-space:nowrap}}
 
-/* ===== EduAstra app polish ===== */
-.stat-card{border-radius:20px;box-shadow:0 14px 34px rgba(9,60,44,.10);border:1px solid var(--border,#dce8e0)}
-.stat-card strong{font-size:2.1rem}
-.panel{border-radius:20px;box-shadow:0 12px 30px rgba(9,60,44,.08)}
-.btn-primary{background:linear-gradient(135deg,#0a8a5f,#0bbf8a);box-shadow:0 8px 20px rgba(10,138,95,.30)}
-.sidebar a,.side-link{border-radius:12px}
-.badge{background:#e2f7ee;color:#066647;font-weight:700}
-table th{background:#eef8f3}
-tbody tr:hover{background:#f4fbf7}
+/* EduAstra app polish: subtle professional */
+.stat-card{border-radius:16px}
+.panel{border-radius:16px}
+.badge{font-weight:700}
+tbody tr:hover{background:rgba(11,122,92,.04)}
