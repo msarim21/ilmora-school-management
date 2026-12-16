@@ -175,6 +175,54 @@ async function renderDashboard() {
       b.addEventListener("click", () => setStatus(b.dataset.startSchool, "Active")));
     return;
   }
+  if (user.role === "student" || user.role === "parent") {
+    const [attR, resR, hwR, exR, ntR] = await Promise.all([
+      api("/api/attendance"), api("/api/results"), api("/api/homework"),
+      api("/api/exams"), api("/api/notices")]);
+    const present = attR.rows.filter(a => ["Present", "Late"].includes(a.status)).length;
+    const pct = attR.rows.length ? Math.round(present / attR.rows.length * 100) : null;
+    $("#appContent").innerHTML = `
+    <div class="stat-grid">
+      <div class="stat-card"><span>My Attendance</span><strong>${pct === null ? "—" : pct + "%"}</strong><small>${present} present of ${attR.rows.length} days</small></div>
+      <div class="stat-card"><span>My Results</span><strong>${resR.rows.length}</strong><small>result record(s)</small></div>
+      <div class="stat-card"><span>Homework</span><strong>${hwR.rows.length}</strong><small>assigned</small></div>
+      <div class="stat-card"><span>Exams</span><strong>${exR.rows.length}</strong><small>scheduled</small></div>
+    </div>
+    <div class="panel"><h3>🏆 My latest results</h3>
+      ${resR.rows.length ? `<div class="table-wrap"><table><tr><th>Exam</th><th>Subject</th><th>Marks</th><th>Grade</th></tr>
+        ${resR.rows.slice(0, 8).map(r => `<tr><td>${esc(r.exam_name)}</td><td>${esc(r.subject)}</td>
+          <td><b>${esc(r.obtained_marks)}/${esc(r.total_marks)}</b></td><td><span class="badge">${esc(r.grade || "—")}</span></td></tr>`).join("")}
+        </table></div>` : `<p class="empty">No results yet.</p>`}
+    </div>
+    <div class="panel"><h3>🔔 Notices</h3>
+      ${ntR.rows.length ? ntR.rows.slice(0, 5).map(n => `<p><b>${esc(n.title)}</b><br><span class="muted">${esc(n.message || "")}</span></p>`).join("") : `<p class="empty">No notices.</p>`}
+    </div>`;
+    return;
+  }
+  if (user.role === "teacher") {
+    const [attR, hwR, exR, stR] = await Promise.all([
+      api("/api/attendance"), api("/api/homework"), api("/api/exams"), api("/api/students")]);
+    const today = new Date().toISOString().slice(0, 10);
+    const todayAtt = attR.rows.filter(a => String(a.date).slice(0, 10) === today);
+    $("#appContent").innerHTML = `
+    <div class="stat-grid">
+      <div class="stat-card"><span>Students</span><strong>${stR.rows.length}</strong><small>in your school</small></div>
+      <div class="stat-card"><span>Attendance Today</span><strong>${todayAtt.length}</strong><small>marked today</small></div>
+      <div class="stat-card"><span>Homework</span><strong>${hwR.rows.length}</strong><small>assigned</small></div>
+      <div class="stat-card"><span>Exams</span><strong>${exR.rows.length}</strong><small>scheduled</small></div>
+    </div>
+    <div class="panel"><h3>Teacher quick actions</h3>
+      <div class="toolbar">
+        <button class="btn btn-primary" onclick="show('attendance')">✅ Daily attendance sheet</button>
+        <button class="btn btn-outline" onclick="show('homework')">📚 Homework</button>
+        <button class="btn btn-outline" onclick="show('results')">🏆 Results</button>
+        <button class="btn btn-outline" onclick="show('exams')">📝 Exams</button>
+        <button class="btn btn-outline" onclick="show('notices')">🔔 Notices</button>
+      </div>
+      <p class="muted">Finance, fees aur budget sirf School Admin ke paas hai — teacher dashboard mein sirf teaching ka kaam hai.</p>
+    </div>`;
+    return;
+  }
   const att = d.attendanceToday;
   $("#appContent").innerHTML = `
     <div class="stat-grid">
@@ -212,6 +260,53 @@ async function renderResource(resource, search = "") {
       <button class="btn btn-outline" id="csvBtn">⬇ Export CSV</button>
     </div>
     <div class="panel" id="resTable"><p class="empty">Loading…</p></div>`;
+  if (resource.id === "attendance" && ["admin", "teacher"].includes(user.role)) {
+    const sheet = document.createElement("div");
+    sheet.className = "panel";
+    sheet.innerHTML = `<h3>✅ Daily attendance sheet</h3>
+      <p class="muted">Class select karo, har student ko Present/Absent/Late/Leave mark karo, ek hi save mein poori sheet lag jayegi.</p>
+      <div class="toolbar">
+        <input type="date" id="sheetDate" value="${new Date().toISOString().slice(0, 10)}">
+        <input type="text" id="sheetClass" placeholder="Class e.g. Class 8-B">
+        <button class="btn btn-outline" id="sheetLoad" type="button">Load students</button>
+        <button class="btn btn-primary" id="sheetSave" type="button" hidden>Save attendance</button>
+      </div>
+      <div id="sheetBody"></div>`;
+    $("#appContent").prepend(sheet);
+    let sheetStudents = [];
+    sheet.querySelector("#sheetLoad").addEventListener("click", async () => {
+      try {
+        const { rows } = await api("/api/students?limit=1000");
+        const cls = sheet.querySelector("#sheetClass").value.trim().toLowerCase();
+        sheetStudents = rows.filter(s => !cls ||
+          `${s.class_name || ""}-${s.section || ""}`.toLowerCase().includes(cls.replace("class ", "").trim()) ||
+          String(s.class_name || "").toLowerCase().includes(cls));
+        sheet.querySelector("#sheetBody").innerHTML = sheetStudents.length
+          ? `<div class="table-wrap"><table><tr><th>Student</th><th>Class</th><th>Status</th></tr>
+             ${sheetStudents.map((s, i) => `<tr><td><b>${esc(s.full_name)}</b></td>
+               <td>${esc(s.class_name)}${s.section ? "-" + esc(s.section) : ""}</td>
+               <td><select data-sheet-status="${i}">
+                 <option>Present</option><option>Absent</option><option>Late</option><option>Leave</option>
+               </select></td></tr>`).join("")}</table></div>`
+          : `<p class="empty">Is class mein koi student nahi mila. Class ka naam check karo.</p>`;
+        sheet.querySelector("#sheetSave").hidden = !sheetStudents.length;
+      } catch (err) { toast("Error: " + err.message); }
+    });
+    sheet.querySelector("#sheetSave").addEventListener("click", async () => {
+      const date = sheet.querySelector("#sheetDate").value;
+      const className = sheet.querySelector("#sheetClass").value.trim();
+      if (!date || !className) return toast("Date aur class dono likho");
+      const records = sheetStudents.map((s, i) => ({
+        student_name: s.full_name,
+        status: sheet.querySelector(`[data-sheet-status="${i}"]`).value }));
+      try {
+        const r = await api("/api/attendance/bulk", { method: "POST",
+          body: JSON.stringify({ date, class_name: className, records }) });
+        toast(`Attendance save ho gayi ✓ (${r.saved} students)`);
+        renderResource(resource, search);
+      } catch (err) { toast("Error: " + err.message); }
+    });
+  }
   let timer;
   $("#resSearch").addEventListener("input", e => {
     clearTimeout(timer);
@@ -331,6 +426,7 @@ async function renderUsers() {
         <label>Name *<input name="name" required placeholder="Full name"></label>
         <label>Email *<input name="email" type="email" required placeholder="user@school.edu.pk"></label>
         <label>Password *<input name="password" type="text" required minlength="8" placeholder="8+ characters"></label>
+        <label>Student ka naam (student/parent ke liye)<input name="linked_student" placeholder="e.g. Ali Raza — bilkul waisa naam jaisa Students mein hai"></label>
         <label>Role<select name="role">
           <option value="teacher">Teacher</option><option value="admin">School Admin</option>
           <option value="parent">Parent</option><option value="student">Student</option>
@@ -341,9 +437,9 @@ async function renderUsers() {
     </div>
     <div class="panel"><h3>Users of your school (${rows.length})</h3>
       <div class="table-wrap"><table>
-        <tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr>
+        <tr><th>Name</th><th>Email</th><th>Role</th><th>Linked Student</th><th></th></tr>
         ${rows.map(u => `<tr><td><b>${esc(u.name)}</b></td><td>${esc(u.email)}</td>
-          <td><span class="badge">${esc(u.role)}</span></td>
+          <td><span class="badge">${esc(u.role)}</span></td><td>${esc(u.linked_student || "—")}</td>
           <td class="row-actions">${u.id !== user.id
             ? `<button class="danger" data-del-user="${u.id}">Delete</button>` : ""}</td></tr>`).join("")}
       </table></div>

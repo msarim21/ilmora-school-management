@@ -126,6 +126,52 @@ async function main() {
       { current_password: "teacher123", new_password: "newpass123" })).status === 200);
     check("login new pw", (await client()("POST", "/api/auth/login",
       { email: "teacher@ilmora.school", password: "newpass123" })).status === 200);
+    // ---- Role matrix: finance only admin; student own records only ----
+    const FINANCE = ["fees", "fee_payments", "scholarships", "accounts", "payroll"];
+    for (const f of FINANCE) {
+      check(`teacher no finance ${f}`, (await tea("GET", `/api/${f}`)).status === 403);
+      check(`student no finance ${f}`, (await stu("GET", `/api/${f}`)).status === 403);
+      check(`parent no finance ${f}`, (await par("GET", `/api/${f}`)).status === 403);
+      check(`admin finance ${f}`, (await adm("GET", `/api/${f}`)).status === 200);
+    }
+    for (const m of ["students", "admissions", "guardians", "teachers", "staff", "transport", "hostel", "assets", "messages", "campuses", "policies", "setup_tasks"]) {
+      check(`student denied ${m}`, (await stu("GET", `/api/${m}`)).status === 403);
+    }
+    r = await stu("GET", "/api/modules");
+    check("student menu only allowed", r.data.resources.every(x => !FINANCE.includes(x.id) && x.id !== "students"));
+    r = await tea("GET", "/api/modules");
+    check("teacher menu no finance", r.data.resources.every(x => !FINANCE.includes(x.id)));
+    // own-record isolation: Ali Raza attendance/results only
+    r = await stu("GET", "/api/attendance");
+    check("student sees only own attendance", r.status === 200 && r.data.rows.every(a => a.student_name === "Ali Raza"), JSON.stringify(r.data.rows.map(a=>a.student_name)));
+    r = await stu("GET", "/api/results");
+    check("student sees only own results", r.status === 200 && r.data.rows.every(a => a.student_name === "Ali Raza"));
+    r = await par("GET", "/api/attendance");
+    check("parent sees only child attendance", r.status === 200 && r.data.rows.every(a => a.student_name === "Ali Raza"));
+    // admin creates teacher + student accounts; student linked
+    r = await adm("POST", "/api/users", { name: "Fatima Noor", email: "fatima@test.pk", password: "fatima123", role: "student", linked_student: "Fatima Noor" });
+    check("admin creates student account", r.status === 201, JSON.stringify(r.data));
+    const fatima = client();
+    check("new student login", (await fatima("POST", "/api/auth/login", { email: "fatima@test.pk", password: "fatima123" })).status === 200);
+    r = await fatima("GET", "/api/attendance");
+    check("fatima own attendance only", r.data.rows.length >= 1 && r.data.rows.every(a => a.student_name === "Fatima Noor"));
+    check("fatima no fees", (await fatima("GET", "/api/fees")).status === 403);
+    // bulk attendance sheet by teacher
+    r = await tea("POST", "/api/attendance/bulk", { date: "2026-12-16", class_name: "Class 8-B",
+      records: [{ student_name: "Ali Raza", status: "Present" }, { student_name: "Fatima Noor", status: "Absent" }] });
+    check("teacher bulk attendance sheet", r.status === 200 && r.data.saved === 2, JSON.stringify(r.data));
+    r = await tea("POST", "/api/attendance/bulk", { date: "2026-12-16", class_name: "Class 8-B",
+      records: [{ student_name: "Ali Raza", status: "Late" }] });
+    check("bulk sheet re-mark replaces", r.status === 200 && r.data.saved === 1);
+    r = await stu("GET", "/api/attendance");
+    const aliToday = r.data.rows.filter(a => String(a.date).slice(0,10) === "2026-12-16");
+    check("student sees updated own status once", aliToday.length === 1 && aliToday[0].status === "Late", JSON.stringify(aliToday));
+    check("student cannot bulk attendance", (await stu("POST", "/api/attendance/bulk",
+      { date: "2026-12-16", class_name: "Class 8-B", records: [{ student_name: "Ali Raza", status: "Present" }] })).status === 403);
+    r = await tea("GET", "/api/dashboard");
+    check("teacher dashboard no fees", !("fees" in r.data));
+    r = await stu("GET", "/api/dashboard");
+    check("student dashboard no fees", !("fees" in r.data));
     // ---- School lifecycle: create -> fill every module -> stop -> start -> DELETE ----
     r = await sup("POST", "/api/schools", { name: "Audit Delete School", city: "Lahore",
       admin_name: "AD Admin", admin_email: "admin@auditdelete.school", admin_password: "audit12345" });

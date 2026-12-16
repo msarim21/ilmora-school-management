@@ -76,6 +76,7 @@ async function createTables() {
     password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin',
     school_id INTEGER, created_at TEXT, updated_at TEXT)`);
   await addColumnIfMissing("users", "school_id", "INTEGER");
+  await addColumnIfMissing("users", "linked_student", "TEXT");
   await run(`CREATE TABLE IF NOT EXISTS sessions (
     ${idCol}, token_hash TEXT UNIQUE NOT NULL, user_id INTEGER NOT NULL,
     expires_at TEXT NOT NULL, created_at TEXT)`);

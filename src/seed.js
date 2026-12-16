@@ -67,16 +67,21 @@ async function seed() {
       ["School Admin", process.env.ADMIN_EMAIL || "admin@ilmora.school",
        process.env.ADMIN_PASSWORD || "admin123", "admin", demoSchool.id],
       ["Demo Teacher", "teacher@ilmora.school", "teacher123", "teacher", demoSchool.id],
-      ["Demo Parent", "parent@ilmora.school", "parent123", "parent", demoSchool.id],
-      ["Demo Student", "student@ilmora.school", "student123", "student", demoSchool.id],
+      ["Demo Parent", "parent@ilmora.school", "parent123", "parent", demoSchool.id, "Ali Raza"],
+      ["Demo Student", "student@ilmora.school", "student123", "student", demoSchool.id, "Ali Raza"],
       ["City Grammar Admin", "admin@citygrammar.school", "city12345", "admin", secondSchool.id],
     ];
-    for (const [name, email, pw, role, school_id] of users) {
-      await insert("users", { name, email, password_hash: hashPassword(pw), role, school_id });
+    for (const [name, email, pw, role, school_id, linked_student] of users) {
+      await insert("users", { name, email, password_hash: hashPassword(pw), role, school_id,
+        linked_student: linked_student || null });
     }
     console.log("Seeded demo school users. Demo admin:", users[0][1]);
   }
 
+  // Link demo student/parent accounts to their student record (own-data view).
+  try {
+    await db.run("UPDATE users SET linked_student = 'Ali Raza' WHERE email IN ('student@ilmora.school','parent@ilmora.school') AND (linked_student IS NULL OR linked_student = '')");
+  } catch (_) {}
   const studentCount = await db.get("SELECT COUNT(*) AS c FROM students");
   if (Number(studentCount.c) > 0) return;
 

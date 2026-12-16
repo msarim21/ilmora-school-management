@@ -26,7 +26,33 @@ const WRITE_ACCESS = {
   parent: ["suggestions"],
   student: ["suggestions"],
 };
-const READ_DENIED = { super_admin: RESOURCES.map(r => r.id), parent: ["payroll", "staff", "accounts"], student: ["payroll", "staff", "accounts", "fee_payments"] };
+/**
+ * Role-based access (least privilege):
+ * - School Admin: everything in own school, incl. all finance/budget.
+ * - Teacher: teaching work only (attendance sheet, homework, exams, results).
+ *   No finance, payroll, fees or accounts.
+ * - Student / Parent: only their own attendance + results, plus class-level
+ *   homework, timetable, exams, notices, events. No finance at all.
+ * - Super Admin: no school-internal modules at all.
+ */
+const FINANCE = ["fees", "fee_payments", "scholarships", "accounts", "payroll"];
+const READ_ALLOWED = {
+  super_admin: [],
+  admin: "*",
+  teacher: ["students", "classes", "timetable", "attendance", "homework",
+            "exams", "results", "notices", "events", "polls", "suggestions",
+            "library_books", "documents"],
+  student: ["attendance", "results", "homework", "timetable", "exams",
+            "classes", "notices", "events", "polls", "suggestions", "library_books"],
+  parent: ["attendance", "results", "homework", "timetable", "exams",
+           "classes", "notices", "events", "polls", "suggestions", "library_books"],
+};
+// Records a student/parent may only see for themselves (matched by name).
+const OWN_RECORDS = ["attendance", "results"];
+function canRead(user, resourceId) {
+  const allowed = READ_ALLOWED[user.role] || [];
+  return allowed === "*" || allowed.includes(resourceId);
+}
 
 /* ---------- helpers ---------- */
 function sendJson(res, status, obj) {
@@ -56,7 +82,7 @@ async function currentUser(req) {
   if (!token) return null;
   const hash = crypto.createHash("sha256").update(token).digest("hex");
   const row = await db.get(
-    `SELECT u.id, u.name, u.email, u.role, u.school_id,
+    `SELECT u.id, u.name, u.email, u.role, u.school_id, u.linked_student,
             sc.name AS school_name, sc.status AS school_status
      FROM sessions s JOIN users u ON u.id = s.user_id
      LEFT JOIN schools sc ON sc.id = u.school_id
@@ -176,11 +202,11 @@ async function api(req, res, url) {
   }
 
   if (parts[1] === "modules") {
-    // Super Admin gets no modules: only schools + student counts.
-    if (user.role === "super_admin") {
-      return sendJson(res, 200, { categories: [], resources: [], role: user.role });
-    }
-    return sendJson(res, 200, { categories: CATEGORIES, resources: RESOURCES, role: user.role });
+    // Each role only receives the modules it is allowed to use,
+    // so menus show exactly what that person needs — nothing more.
+    const resources = RESOURCES.filter(r => canRead(user, r.id));
+    const cats = CATEGORIES.filter(c => resources.some(r => r.cat === c.id));
+    return sendJson(res, 200, { categories: cats, resources, role: user.role });
   }
 
   const schoolId = scopeSchoolId(req, user, url);
@@ -205,6 +231,11 @@ async function api(req, res, url) {
         schools: norm,
         demoRequests: Number((await db.get("SELECT COUNT(*) AS c FROM demo_requests")).c),
       });
+    }
+    if (user.role !== "admin") {
+      // Teacher/student/parent dashboards are built from their own allowed
+      // modules only — no finance or school-wide money figures here.
+      return sendJson(res, 200, { scope: user.role, demoRequests: null, recentActivity: [] });
     }
     const count = async t => Number((await db.get(
       `SELECT COUNT(*) AS c FROM ${t} WHERE ${scopeWhere}`, scopeParams)).c);
@@ -354,7 +385,7 @@ async function api(req, res, url) {
       return sendJson(res, 403, { error: "Only admin can manage users." });
     }
     if (method === "GET") {
-      const rows = await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, sc.name AS school_name, u.created_at
+      const rows = await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, u.linked_student, sc.name AS school_name, u.created_at
                         FROM users u LEFT JOIN schools sc ON sc.id = u.school_id
                         WHERE u.school_id = ? ORDER BY u.id`, [user.school_id]);
       return sendJson(res, 200, { rows });
@@ -375,8 +406,9 @@ async function api(req, res, url) {
       }
       try {
         const r = await db.run(
-          "INSERT INTO users (name, email, password_hash, role, school_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-          [b.name, String(b.email).trim().toLowerCase(), hashPassword(b.password), b.role, targetSchool, now(), now()]);
+          "INSERT INTO users (name, email, password_hash, role, school_id, linked_student, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+          [b.name, String(b.email).trim().toLowerCase(), hashPassword(b.password), b.role, targetSchool,
+           (b.role === "student" || b.role === "parent") ? (b.linked_student || b.name) : null, now(), now()]);
         await logActivity(user, "create", "users", r.lastID, targetSchool);
         return sendJson(res, 201, { ok: true, id: r.lastID });
       } catch (e) {
@@ -402,26 +434,56 @@ async function api(req, res, url) {
     return sendJson(res, 200, { rows: await db.all("SELECT * FROM demo_requests ORDER BY id DESC") });
   }
 
+  /* Daily attendance sheet: mark a whole class in one save (teacher/admin) */
+  if (parts[1] === "attendance" && parts[2] === "bulk" && method === "POST") {
+    if (!["admin", "teacher"].includes(user.role)) {
+      return sendJson(res, 403, { error: "Only admin or teacher can mark attendance." });
+    }
+    const b = await readBody(req);
+    if (!b.date || !b.class_name || !Array.isArray(b.records) || !b.records.length) {
+      return sendJson(res, 400, { error: "Date, class and at least one student record are required." });
+    }
+    const valid = ["Present", "Absent", "Late", "Leave"];
+    let saved = 0;
+    for (const rec of b.records) {
+      if (!rec.student_name || !valid.includes(rec.status)) continue;
+      await db.run(
+        "DELETE FROM attendance WHERE school_id = ? AND date = ? AND class_name = ? AND student_name = ?",
+        [user.school_id, b.date, b.class_name, rec.student_name]);
+      await db.run(
+        "INSERT INTO attendance (school_id, student_name, class_name, date, status, reason, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        [user.school_id, rec.student_name, b.class_name, b.date, rec.status, rec.reason || null, now(), now()]);
+      saved++;
+    }
+    await logActivity(user, "attendance-sheet", "attendance", null, user.school_id);
+    return sendJson(res, 200, { ok: true, saved });
+  }
+
   /* Generic CRUD for every module — always tenant-scoped */
   const resource = byId[parts[1]];
   if (!resource) return sendJson(res, 404, { error: "Unknown API route." });
-  if ((READ_DENIED[user.role] || []).includes(resource.id)) {
+  if (!canRead(user, resource.id)) {
     return sendJson(res, 403, { error: "Not allowed for your role." });
   }
   const id = parts[2] ? Number(parts[2]) : null;
 
+  const ownOnly = ["student", "parent"].includes(user.role) && OWN_RECORDS.includes(resource.id);
+  const ownName = user.linked_student || user.name;
+  const ownWhere = ownOnly ? " AND student_name = ?" : "";
+  const ownParams = ownOnly ? [ownName] : [];
   if (method === "GET" && !id) {
     const q = (url.searchParams.get("search") || "").trim().toLowerCase();
     const limit = Math.min(Number(url.searchParams.get("limit") || 200), 1000);
     let rows = await db.all(
-      `SELECT * FROM ${resource.id} WHERE ${scopeWhere} ORDER BY id DESC LIMIT ?`,
-      [...scopeParams, limit]);
+      `SELECT * FROM ${resource.id} WHERE ${scopeWhere}${ownWhere} ORDER BY id DESC LIMIT ?`,
+      [...scopeParams, ...ownParams, limit]);
     if (q) rows = rows.filter(r => Object.values(r).join(" ").toLowerCase().includes(q));
     return sendJson(res, 200, { rows, total: rows.length, school_id: schoolId });
   }
   if (method === "GET" && id) {
     const row = await db.get(
-      `SELECT * FROM ${resource.id} WHERE id = ? AND ${scopeWhere}`, [id, ...scopeParams]);
+      `SELECT * FROM ${resource.id} WHERE id = ? AND ${scopeWhere}${ownWhere}`,
+      [id, ...scopeParams, ...ownParams]);
     return row ? sendJson(res, 200, { row }) : sendJson(res, 404, { error: "Record not found." });
   }
   if (!canWrite(user, resource.id)) return sendJson(res, 403, { error: "Your role cannot change this module." });
