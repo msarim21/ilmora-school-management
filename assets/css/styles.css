@@ -317,3 +317,25 @@ input,select,textarea{font-size:16px} /* prevents iOS auto-zoom on focus */
   .header-actions .btn-primary[href="#demo"]{display:none}
   #openLogin{display:inline-flex!important;padding:.55rem 1rem;font-size:.95rem;min-height:44px}
 }
+
+/* ===== EduAstra attractive polish ===== */
+:root{--brand:#0a8a5f;--brand-dark:#066647;--accent:#ffb020}
+body{background:linear-gradient(180deg,#f2fbf6 0,#f7faf8 320px)}
+[data-theme="dark"] body{background:var(--bg)}
+.brand{letter-spacing:-.02em}
+.brand-mark{background:linear-gradient(135deg,#0a8a5f,#0bbf8a);box-shadow:0 8px 20px rgba(10,138,95,.35);border-radius:13px}
+.hero{background:
+  radial-gradient(700px 380px at 90% 0%,rgba(11,191,138,.22),transparent 60%),
+  radial-gradient(600px 340px at 0% 100%,rgba(255,176,32,.16),transparent 60%)}
+.hero h1{background:linear-gradient(92deg,var(--text) 55%,var(--brand));-webkit-background-clip:text;background-clip:text;color:transparent}
+.btn-primary{background:linear-gradient(135deg,#0a8a5f,#0bbf8a);box-shadow:0 10px 24px rgba(10,138,95,.32)}
+.btn-primary:hover{box-shadow:0 14px 30px rgba(10,138,95,.4);transform:translateY(-2px)}
+.btn{transition:transform .18s,box-shadow .18s,background .18s}
+.card,.module-card,.price-card,.feature-card{transition:transform .2s,box-shadow .2s}
+.card:hover,.module-card:hover,.price-card:hover,.feature-card:hover{transform:translateY(-4px);box-shadow:0 22px 44px rgba(9,60,44,.16)}
+.dashboard{border-radius:26px;box-shadow:0 34px 70px rgba(9,60,44,.22)}
+.pill{background:linear-gradient(135deg,#ffb020,#ff8a00);color:#fff}
+.stats strong{background:linear-gradient(92deg,var(--brand),#0bbf8a);-webkit-background-clip:text;background-clip:text;color:transparent}
+section h2{letter-spacing:-.02em}
+input,select,textarea{border-radius:12px!important}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(11,191,138,.45);border-color:var(--brand)!important}
