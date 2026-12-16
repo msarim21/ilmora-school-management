@@ -176,9 +176,9 @@ async function renderDashboard() {
     return;
   }
   if (user.role === "student" || user.role === "parent") {
-    const [attR, resR, hwR, exR, ntR] = await Promise.all([
+    const [attR, resR, hwR, exR, ntR, clsR] = await Promise.all([
       api("/api/attendance"), api("/api/results"), api("/api/homework"),
-      api("/api/exams"), api("/api/notices")]);
+      api("/api/exams"), api("/api/notices"), api("/api/students?limit=1000")]);
     const present = attR.rows.filter(a => ["Present", "Late"].includes(a.status)).length;
     const pct = attR.rows.length ? Math.round(present / attR.rows.length * 100) : null;
     $("#appContent").innerHTML = `
@@ -193,6 +193,10 @@ async function renderDashboard() {
         ${resR.rows.slice(0, 8).map(r => `<tr><td>${esc(r.exam_name)}</td><td>${esc(r.subject)}</td>
           <td><b>${esc(r.obtained_marks)}/${esc(r.total_marks)}</b></td><td><span class="badge">${esc(r.grade || "—")}</span></td></tr>`).join("")}
         </table></div>` : `<p class="empty">No results yet.</p>`}
+    </div>
+    <div class="panel"><h3>👥 Meri class ke bachay (${clsR.rows.length})</h3>
+      ${clsR.rows.length ? `<p>${clsR.rows.map(s => `<span class="badge">${esc(s.full_name)}</span>`).join(" ")}</p>`
+        : `<p class="empty">Classmates nahi mile — School Admin se apna account class se link karwayein.</p>`}
     </div>
     <div class="panel"><h3>🔔 Notices</h3>
       ${ntR.rows.length ? ntR.rows.slice(0, 5).map(n => `<p><b>${esc(n.title)}</b><br><span class="muted">${esc(n.message || "")}</span></p>`).join("") : `<p class="empty">No notices.</p>`}
@@ -267,29 +271,54 @@ async function renderResource(resource, search = "") {
       <p class="muted">Class select karo, har student ko Present/Absent/Late/Leave mark karo, ek hi save mein poori sheet lag jayegi.</p>
       <div class="toolbar">
         <input type="date" id="sheetDate" value="${new Date().toISOString().slice(0, 10)}">
-        <input type="text" id="sheetClass" placeholder="Class e.g. Class 8-B">
+        <select id="sheetClass"><option value="">— Class chunein —</option></select>
         <button class="btn btn-outline" id="sheetLoad" type="button">Load students</button>
+        <button class="btn btn-outline" id="sheetAllPresent" type="button" hidden>✓ Mark all Present</button>
         <button class="btn btn-primary" id="sheetSave" type="button" hidden>Save attendance</button>
       </div>
       <div id="sheetBody"></div>`;
     $("#appContent").prepend(sheet);
     let sheetStudents = [];
+    (async () => {
+      try {
+        const { rows: classRows } = await api("/api/classes?limit=1000");
+        const sel = sheet.querySelector("#sheetClass");
+        const opts = [...new Set(classRows.map(c =>
+          `${c.class_name}${c.section ? "-" + c.section : ""}`))];
+        sel.innerHTML = `<option value="">— Class chunein —</option>` +
+          opts.map(o => `<option>${esc(o)}</option>`).join("");
+        if (opts.length === 1) sel.value = opts[0];
+      } catch (_) {}
+    })();
+    sheet.querySelector("#sheetAllPresent").addEventListener("click", () => {
+      sheet.querySelectorAll("[data-sheet-status]").forEach(s => s.value = "Present");
+    });
     sheet.querySelector("#sheetLoad").addEventListener("click", async () => {
       try {
-        const { rows } = await api("/api/students?limit=1000");
-        const cls = sheet.querySelector("#sheetClass").value.trim().toLowerCase();
-        sheetStudents = rows.filter(s => !cls ||
-          `${s.class_name || ""}-${s.section || ""}`.toLowerCase().includes(cls.replace("class ", "").trim()) ||
-          String(s.class_name || "").toLowerCase().includes(cls));
+        const cls = sheet.querySelector("#sheetClass").value.trim();
+        if (!cls) return toast("Pehle class chunein");
+        const [{ rows }, att] = await Promise.all([
+          api("/api/students?limit=1000"), api("/api/attendance?limit=1000")]);
+        const date = sheet.querySelector("#sheetDate").value;
+        const marked = {};
+        att.rows.filter(a => String(a.date).slice(0, 10) === date)
+          .forEach(a => marked[a.student_name] = a.status);
+        const norm = v => String(v || "").toLowerCase().replace(/^class\s*/, "").replace(/\s+/g, "");
+        sheetStudents = rows.filter(s =>
+          norm(`${s.class_name}-${s.section || ""}`) === norm(cls) ||
+          norm(s.class_name) === norm(cls));
         sheet.querySelector("#sheetBody").innerHTML = sheetStudents.length
           ? `<div class="table-wrap"><table><tr><th>Student</th><th>Class</th><th>Status</th></tr>
              ${sheetStudents.map((s, i) => `<tr><td><b>${esc(s.full_name)}</b></td>
                <td>${esc(s.class_name)}${s.section ? "-" + esc(s.section) : ""}</td>
                <td><select data-sheet-status="${i}">
-                 <option>Present</option><option>Absent</option><option>Late</option><option>Leave</option>
-               </select></td></tr>`).join("")}</table></div>`
+                 ${["Present","Absent","Late","Leave"].map(o =>
+                   `<option ${marked[s.full_name] === o ? "selected" : ""}>${o}</option>`).join("")}
+               </select></td></tr>`).join("")}</table></div>
+             ${Object.keys(marked).length ? `<p class="muted">Pehle se marked hai — edit karke dobara save kar sakte hain.</p>` : ""}`
           : `<p class="empty">Is class mein koi student nahi mila. Class ka naam check karo.</p>`;
         sheet.querySelector("#sheetSave").hidden = !sheetStudents.length;
+        sheet.querySelector("#sheetAllPresent").hidden = !sheetStudents.length;
       } catch (err) { toast("Error: " + err.message); }
     });
     sheet.querySelector("#sheetSave").addEventListener("click", async () => {
@@ -425,8 +454,9 @@ async function renderUsers() {
       <form id="userForm" class="school-form">
         <label>Name *<input name="name" required placeholder="Full name"></label>
         <label>Email *<input name="email" type="email" required placeholder="user@school.edu.pk"></label>
-        <label>Password *<input name="password" type="text" required minlength="8" placeholder="8+ characters"></label>
-        <label>Student ka naam (student/parent ke liye)<input name="linked_student" placeholder="e.g. Ali Raza — bilkul waisa naam jaisa Students mein hai"></label>
+        <label>Password *<input name="password" type="password" required minlength="8" placeholder="8+ characters" autocomplete="new-password"></label>
+        <label>Student select karein (student/parent ke liye)<select name="linked_student_id" id="linkedStudentSelect"><option value="">— Student chunein —</option></select></label>
+        <label>Teacher ki classes (teacher ke liye)<input name="assigned_classes" placeholder="e.g. Class 8-B, Class 10-A"></label>
         <label>Role<select name="role">
           <option value="teacher">Teacher</option><option value="admin">School Admin</option>
           <option value="parent">Parent</option><option value="student">Student</option>
@@ -441,9 +471,25 @@ async function renderUsers() {
         ${rows.map(u => `<tr><td><b>${esc(u.name)}</b></td><td>${esc(u.email)}</td>
           <td><span class="badge">${esc(u.role)}</span></td><td>${esc(u.linked_student || "—")}</td>
           <td class="row-actions">${u.id !== user.id
-            ? `<button class="danger" data-del-user="${u.id}">Delete</button>` : ""}</td></tr>`).join("")}
+            ? `<button data-reset-user="${u.id}" data-name="${esc(u.name)}">Reset password</button>
+               <button class="danger" data-del-user="${u.id}">Delete</button>` : ""}</td></tr>`).join("")}
       </table></div>
     </div>`;
+  try {
+    const { rows: studs } = await api("/api/students?limit=1000");
+    const sel = $("#linkedStudentSelect");
+    if (sel) sel.innerHTML = `<option value="">— Student chunein —</option>` +
+      studs.map(s => `<option value="${s.id}">${esc(s.full_name)} — ${esc(s.class_name)}${s.section ? "-" + esc(s.section) : ""}</option>`).join("");
+  } catch (_) {}
+  document.querySelectorAll("[data-reset-user]").forEach(b => b.addEventListener("click", async () => {
+    const pw = prompt(`${b.dataset.name} ka naya password likhein (8+ characters):`);
+    if (!pw) return;
+    try {
+      await api(`/api/users/${b.dataset.resetUser}/reset-password`, { method: "POST",
+        body: JSON.stringify({ password: pw }) });
+      toast("Password reset ho gaya ✓ User ko naya password bata dein, purana login band ho gaya hai.");
+    } catch (err) { toast("Error: " + err.message); }
+  }));
   $("#userForm").addEventListener("submit", async e => {
     e.preventDefault();
     try {

@@ -22,7 +22,7 @@ const RESOURCES = [
   // ---- People ----
   { id: "students", cat: "people", icon: "🎓", name: "Students", fields: [
     f("full_name","Full name","text",true), f("admission_no","Admission number","text",true),
-    f("class_name","Class","text",true), f("section","Section"), f("gender","Gender","select",false,["Male","Female"]),
+    f("class_name","Class","text",true), f("section","Section","text",true), f("gender","Gender","select",false,["Male","Female"]),
     f("date_of_birth","Date of birth","date"), f("guardian_name","Guardian name"), f("guardian_phone","Guardian phone","tel"),
     f("address","Address","textarea"), f("status","Status","select",false,["Active","Left","Graduated","Withdrawn"])] },
   { id: "admissions", cat: "people", icon: "📥", name: "Admissions", fields: [

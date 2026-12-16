@@ -42,9 +42,9 @@ const READ_ALLOWED = {
   teacher: ["students", "classes", "timetable", "attendance", "homework",
             "exams", "results", "notices", "events", "polls", "suggestions",
             "library_books", "documents"],
-  student: ["attendance", "results", "homework", "timetable", "exams",
+  student: ["students", "attendance", "results", "homework", "timetable", "exams",
             "classes", "notices", "events", "polls", "suggestions", "library_books"],
-  parent: ["attendance", "results", "homework", "timetable", "exams",
+  parent: ["students", "attendance", "results", "homework", "timetable", "exams",
            "classes", "notices", "events", "polls", "suggestions", "library_books"],
 };
 // Records a student/parent may only see for themselves (matched by name).
@@ -52,6 +52,39 @@ const OWN_RECORDS = ["attendance", "results"];
 function canRead(user, resourceId) {
   const allowed = READ_ALLOWED[user.role] || [];
   return allowed === "*" || allowed.includes(resourceId);
+}
+/**
+ * Canonical class identity. Schools write classes many ways:
+ * "Class 8" + section "B", "Class 8-B", "8-B", "Class 10".
+ * All normalize to { base: "8", section: "B", key: "8-B" }.
+ */
+function classKey(className, section) {
+  let raw = String(className || "").trim().toLowerCase()
+    .replace(/^class\s*/, "").replace(/\s+/g, "");
+  let sec = String(section || "").trim().toLowerCase();
+  const m = raw.match(/^([a-z0-9]+)[-_]([a-z0-9]+)$/);
+  if (m) { if (!sec) sec = m[2]; raw = m[1]; }
+  if (!raw) return null;
+  return { base: raw, section: sec, key: sec ? `${raw}-${sec}` : raw };
+}
+const rowClassKey = row => classKey(row.class_name, row.section);
+function assignedClassKeys(user) {
+  return String(user.assigned_classes || "").split(",")
+    .map(x => classKey(x)).filter(Boolean);
+}
+/** Resolve a student/parent account to its student record + class. */
+async function resolveStudent(user) {
+  if (!["student", "parent"].includes(user.role)) return null;
+  let row = null;
+  if (user.linked_student_id) {
+    row = await db.get("SELECT * FROM students WHERE id = ? AND school_id = ?",
+      [user.linked_student_id, user.school_id]);
+  }
+  if (!row) {
+    row = await db.get("SELECT * FROM students WHERE full_name = ? AND school_id = ?",
+      [user.linked_student || user.name, user.school_id]);
+  }
+  return row;
 }
 
 /* ---------- helpers ---------- */
@@ -82,12 +115,13 @@ async function currentUser(req) {
   if (!token) return null;
   const hash = crypto.createHash("sha256").update(token).digest("hex");
   const row = await db.get(
-    `SELECT u.id, u.name, u.email, u.role, u.school_id, u.linked_student,
+    `SELECT u.id, u.name, u.email, u.role, u.school_id, u.linked_student, u.linked_student_id, u.assigned_classes,
             sc.name AS school_name, sc.status AS school_status
      FROM sessions s JOIN users u ON u.id = s.user_id
      LEFT JOIN schools sc ON sc.id = u.school_id
      WHERE s.token_hash = ? AND s.expires_at > ?`, [hash, now()]);
   if (!row) return null;
+  if (row.role !== "super_admin" && !row.school_id) return null; // never unscoped
   if (row.role !== "super_admin" && row.school_status === "Suspended") return null;
   return row;
 }
@@ -154,7 +188,7 @@ async function api(req, res, url) {
   if (parts[1] === "auth" && parts[2] === "login" && method === "POST") {
     const b = await readBody(req);
     const user = await db.get("SELECT * FROM users WHERE email = ?", [String(b.email || "").trim().toLowerCase()]);
-    if (!user || !verifyPassword(String(b.password || ""), user.password_hash)) {
+    if (!user || !verifyPassword(String(b.password || "").trim(), user.password_hash)) {
       return sendJson(res, 401, { error: "Wrong email or password." });
     }
     if (user.role !== "super_admin" && user.school_id) {
@@ -197,8 +231,9 @@ async function api(req, res, url) {
       return sendJson(res, 400, { error: "New password must be at least 8 characters." });
     }
     await db.run("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
-      [hashPassword(b.new_password), now(), user.id]);
-    return sendJson(res, 200, { ok: true });
+      [hashPassword(String(b.new_password).trim()), now(), user.id]);
+    await db.run("DELETE FROM sessions WHERE user_id = ?", [user.id]);
+    return sendJson(res, 200, { ok: true, relogin: true });
   }
 
   if (parts[1] === "modules") {
@@ -277,12 +312,12 @@ async function api(req, res, url) {
     }
     const byClass = await db.all(
       `SELECT class_name, COUNT(*) AS students FROM students WHERE ${scopeWhere} GROUP BY class_name ORDER BY class_name`, scopeParams);
-    const feeByStatus = await db.all(
-      `SELECT status, COUNT(*) AS challans, COALESCE(SUM(amount),0) AS amount FROM fees WHERE ${scopeWhere} GROUP BY status`, scopeParams);
+    const feeByStatus = user.role === "admin" ? await db.all(
+      `SELECT status, COUNT(*) AS challans, COALESCE(SUM(amount),0) AS amount FROM fees WHERE ${scopeWhere} GROUP BY status`, scopeParams) : [];
     const attendanceByStatus = await db.all(
       `SELECT status, COUNT(*) AS records FROM attendance WHERE ${scopeWhere} GROUP BY status`, scopeParams);
-    const incomeExpense = await db.all(
-      `SELECT type, COALESCE(SUM(amount),0) AS amount FROM accounts WHERE ${scopeWhere} GROUP BY type`, scopeParams);
+    const incomeExpense = user.role === "admin" ? await db.all(
+      `SELECT type, COALESCE(SUM(amount),0) AS amount FROM accounts WHERE ${scopeWhere} GROUP BY type`, scopeParams) : [];
     return sendJson(res, 200, { byClass, feeByStatus, attendanceByStatus, incomeExpense });
   }
 
@@ -385,31 +420,68 @@ async function api(req, res, url) {
       return sendJson(res, 403, { error: "Only admin can manage users." });
     }
     if (method === "GET") {
-      const rows = await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, u.linked_student, sc.name AS school_name, u.created_at
+      const rows = await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, u.linked_student, u.linked_student_id, u.assigned_classes, sc.name AS school_name, u.created_at
                         FROM users u LEFT JOIN schools sc ON sc.id = u.school_id
                         WHERE u.school_id = ? ORDER BY u.id`, [user.school_id]);
       return sendJson(res, 200, { rows });
     }
+    if (method === "POST" && parts[2] && parts[3] === "reset-password") {
+      const target = await db.get("SELECT * FROM users WHERE id = ? AND school_id = ?",
+        [parts[2], user.school_id]);
+      if (!target) return sendJson(res, 404, { error: "User not found in your school." });
+      const b = await readBody(req);
+      const pw = String(b.password || "").trim();
+      if (pw.length < 8) return sendJson(res, 400, { error: "New password must be at least 8 characters." });
+      await db.run("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+        [hashPassword(pw), now(), target.id]);
+      await db.run("DELETE FROM sessions WHERE user_id = ?", [target.id]);
+      await logActivity(user, "reset-password", "users", target.id, user.school_id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === "PUT" && parts[2]) {
+      const target = await db.get("SELECT * FROM users WHERE id = ? AND school_id = ?",
+        [parts[2], user.school_id]);
+      if (!target) return sendJson(res, 404, { error: "User not found in your school." });
+      const b = await readBody(req);
+      await db.run(
+        "UPDATE users SET name = ?, assigned_classes = ?, linked_student = ?, linked_student_id = ?, updated_at = ? WHERE id = ?",
+        [String(b.name || target.name).trim(),
+         b.assigned_classes !== undefined ? (b.assigned_classes || null) : target.assigned_classes,
+         b.linked_student !== undefined ? (b.linked_student || null) : target.linked_student,
+         b.linked_student_id !== undefined ? (b.linked_student_id || null) : target.linked_student_id,
+         now(), target.id]);
+      return sendJson(res, 200, { ok: true });
+    }
     if (method === "POST") {
       const b = await readBody(req);
-      if (!b.name || !b.email || String(b.password || "").length < 8) {
-        return sendJson(res, 400, { error: "Name, email and a password of 8+ characters are required." });
+      const email = String(b.email || "").trim().toLowerCase();
+      const pw = String(b.password || "").trim();
+      if (!b.name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || pw.length < 8) {
+        return sendJson(res, 400, { error: "Name, a valid email and a password of 8+ characters are required." });
       }
-      const roles = user.role === "super_admin"
-        ? ["super_admin", "admin", "teacher", "parent", "student"]
-        : ["admin", "teacher", "parent", "student"];
+      const roles = ["admin", "teacher", "parent", "student"];
       if (!roles.includes(b.role)) return sendJson(res, 400, { error: `Role must be one of: ${roles.join(", ")}` });
-      const targetSchool = b.role === "super_admin" ? null
-        : (user.role === "super_admin" ? Number(b.school_id || schoolId) : user.school_id);
-      if (b.role !== "super_admin" && !targetSchool) {
-        return sendJson(res, 400, { error: "Select a school for this user first." });
+      if (await db.get("SELECT id FROM users WHERE email = ?", [email])) {
+        return sendJson(res, 409, { error: "Is email ka account pehle se hai. Dusri email use karein ya Users list se password reset karein." });
+      }
+      let linkedId = null, linkedName = null;
+      if (b.role === "student" || b.role === "parent") {
+        const st = b.linked_student_id
+          ? await db.get("SELECT * FROM students WHERE id = ? AND school_id = ?", [b.linked_student_id, user.school_id])
+          : await db.get("SELECT * FROM students WHERE full_name = ? AND school_id = ?",
+              [b.linked_student || b.name, user.school_id]);
+        if (!st) {
+          return sendJson(res, 400, { error: "Pehle Students mein is bachay ka record class ke sath save karein, phir us ka account banayein." });
+        }
+        linkedId = st.id; linkedName = st.full_name;
       }
       try {
         const r = await db.run(
-          "INSERT INTO users (name, email, password_hash, role, school_id, linked_student, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-          [b.name, String(b.email).trim().toLowerCase(), hashPassword(b.password), b.role, targetSchool,
-           (b.role === "student" || b.role === "parent") ? (b.linked_student || b.name) : null, now(), now()]);
-        await logActivity(user, "create", "users", r.lastID, targetSchool);
+          "INSERT INTO users (name, email, password_hash, role, school_id, linked_student, linked_student_id, assigned_classes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+          [String(b.name).trim(), email, hashPassword(pw), b.role, user.school_id,
+           linkedName, linkedId,
+           b.role === "teacher" ? (b.assigned_classes || null) : null, now(), now()]);
+        await logActivity(user, "create", "users", r.lastID, user.school_id);
         return sendJson(res, 201, { ok: true, id: r.lastID });
       } catch (e) {
         return sendJson(res, 400, { error: "Could not create user — email may already exist." });
@@ -444,9 +516,23 @@ async function api(req, res, url) {
       return sendJson(res, 400, { error: "Date, class and at least one student record are required." });
     }
     const valid = ["Present", "Absent", "Late", "Leave"];
+    const sheetKey = classKey(b.class_name);
+    if (user.role === "teacher") {
+      const mine = assignedClassKeys(user);
+      if (!sheetKey || !mine.some(k => k.key === sheetKey.key)) {
+        return sendJson(res, 403, { error: "Ye class aap ko assign nahi hai. School Admin se apni class assign karwayein." });
+      }
+    }
+    // Every student on the sheet must belong to this class in this school.
+    const classStudents = await db.all(
+      "SELECT full_name, class_name, section FROM students WHERE school_id = ?", [user.school_id]);
+    const inClass = new Set(classStudents
+      .filter(st => { const k = rowClassKey(st); return k && sheetKey && k.key === sheetKey.key; })
+      .map(st => st.full_name));
     let saved = 0;
     for (const rec of b.records) {
       if (!rec.student_name || !valid.includes(rec.status)) continue;
+      if (!inClass.has(rec.student_name)) continue; // not this class: skip, never forge
       await db.run(
         "DELETE FROM attendance WHERE school_id = ? AND date = ? AND class_name = ? AND student_name = ?",
         [user.school_id, b.date, b.class_name, rec.student_name]);
@@ -467,24 +553,76 @@ async function api(req, res, url) {
   }
   const id = parts[2] ? Number(parts[2]) : null;
 
-  const ownOnly = ["student", "parent"].includes(user.role) && OWN_RECORDS.includes(resource.id);
-  const ownName = user.linked_student || user.name;
-  const ownWhere = ownOnly ? " AND student_name = ?" : "";
-  const ownParams = ownOnly ? [ownName] : [];
+  /**
+   * Class-level isolation (server-enforced, fail closed):
+   * - student/parent: own attendance/results; classmates names-only of own
+   *   class; homework/timetable/exams/classes of own class; notices/polls
+   *   by audience; suggestions own only.
+   * - teacher: only assigned classes for students/attendance/results/
+   *   homework/timetable/exams/classes; suggestions own only.
+   * - admin: whole own school. super_admin: nothing (blocked above).
+   */
+  const me = await resolveStudent(user);
+  const myKey = me ? rowClassKey(me) : null;
+  const teacherKeys = user.role === "teacher" ? assignedClassKeys(user) : [];
+  const CLASS_MODULES = ["students", "attendance", "results", "homework", "timetable", "exams", "classes"];
+  function rowVisible(row) {
+    if (user.role === "admin") return true;
+    const k = rowClassKey(row);
+    if (user.role === "teacher") {
+      if (resource.id === "suggestions") return row.sender_name === user.name;
+      if (resource.id === "notices") return ["Everyone", "Teachers", "Staff", ""].includes(row.audience || "Everyone");
+      if (!CLASS_MODULES.includes(resource.id)) return true;
+      if (!k) return false;
+      // exams may be whole-grade (no section): match on grade
+      return teacherKeys.some(t => t.key === k.key || (!k.section && t.base === k.base));
+    }
+    // student / parent
+    if (resource.id === "suggestions") return row.sender_name === user.name || row.sender_name === (me && me.full_name);
+    if (resource.id === "notices") {
+      const aud = user.role === "student" ? ["Everyone", "Students"] : ["Everyone", "Parents"];
+      if (!aud.includes(row.audience || "Everyone")) return false;
+      if (row.remove_date && String(row.remove_date).slice(0, 10) < now().slice(0, 10)) return false;
+      return true;
+    }
+    if (resource.id === "polls") {
+      const aud = user.role === "student" ? ["Everyone", "Students"] : ["Everyone", "Parents"];
+      return aud.includes(row.audience || "Everyone");
+    }
+    if (!CLASS_MODULES.includes(resource.id)) return true;
+    if (!myKey || !k) return false; // unlinked account: fail closed
+    if (resource.id === "attendance" || resource.id === "results") {
+      return row.student_name === me.full_name && (k.key === myKey.key || !k.section);
+    }
+    if (resource.id === "exams") return k.base === myKey.base && (!k.section || k.section === myKey.section);
+    return k.key === myKey.key;
+  }
+  function redact(row) {
+    if (!row || user.role === "admin") return row;
+    const out = { ...row };
+    if (resource.id === "events") { delete out.budget; delete out.registration_fee; }
+    if (resource.id === "students") {
+      // Classmates / teacher roster: names + class only, no private detail.
+      return { id: out.id, full_name: out.full_name, class_name: out.class_name,
+               section: out.section, status: out.status, admission_no: user.role === "teacher" ? out.admission_no : undefined };
+    }
+    return out;
+  }
   if (method === "GET" && !id) {
     const q = (url.searchParams.get("search") || "").trim().toLowerCase();
     const limit = Math.min(Number(url.searchParams.get("limit") || 200), 1000);
     let rows = await db.all(
-      `SELECT * FROM ${resource.id} WHERE ${scopeWhere}${ownWhere} ORDER BY id DESC LIMIT ?`,
-      [...scopeParams, ...ownParams, limit]);
+      `SELECT * FROM ${resource.id} WHERE ${scopeWhere} ORDER BY id DESC LIMIT 1000`, scopeParams);
+    rows = rows.filter(rowVisible).map(redact);
     if (q) rows = rows.filter(r => Object.values(r).join(" ").toLowerCase().includes(q));
+    rows = rows.slice(0, limit);
     return sendJson(res, 200, { rows, total: rows.length, school_id: schoolId });
   }
   if (method === "GET" && id) {
     const row = await db.get(
-      `SELECT * FROM ${resource.id} WHERE id = ? AND ${scopeWhere}${ownWhere}`,
-      [id, ...scopeParams, ...ownParams]);
-    return row ? sendJson(res, 200, { row }) : sendJson(res, 404, { error: "Record not found." });
+      `SELECT * FROM ${resource.id} WHERE id = ? AND ${scopeWhere}`, [id, ...scopeParams]);
+    if (!row || !rowVisible(row)) return sendJson(res, 404, { error: "Record not found." });
+    return sendJson(res, 200, { row: redact(row) });
   }
   if (!canWrite(user, resource.id)) return sendJson(res, 403, { error: "Your role cannot change this module." });
   if (!schoolId) {
@@ -492,7 +630,15 @@ async function api(req, res, url) {
   }
 
   if (method === "POST") {
-    const { out, errors } = cleanRecord(resource, await readBody(req));
+    const body = await readBody(req);
+    if (resource.id === "suggestions") body.sender_name = user.name;
+    const { out, errors } = cleanRecord(resource, body);
+    if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
+      const k = classKey(out.class_name, out.section);
+      if (!k || !teacherKeys.some(t => t.key === k.key || (!k.section && t.base === k.base))) {
+        return sendJson(res, 403, { error: "Ye class aap ko assign nahi hai." });
+      }
+    }
     if (errors.length) return sendJson(res, 400, { error: errors.join(". ") });
     const keys = Object.keys(out);
     const r = await db.run(
@@ -502,7 +648,17 @@ async function api(req, res, url) {
     return sendJson(res, 201, { ok: true, id: r.lastID, school_id: schoolId });
   }
   if (method === "PUT" && id) {
+    if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
+      const existing = await db.get(`SELECT * FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
+      if (!existing || !rowVisible(existing)) return sendJson(res, 404, { error: "Record not found." });
+    }
     const { out, errors } = cleanRecord(resource, await readBody(req));
+    if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
+      const k = classKey(out.class_name, out.section);
+      if (!k || !teacherKeys.some(t => t.key === k.key || (!k.section && t.base === k.base))) {
+        return sendJson(res, 403, { error: "Ye class aap ko assign nahi hai." });
+      }
+    }
     if (errors.length) return sendJson(res, 400, { error: errors.join(". ") });
     const keys = Object.keys(out);
     const r = await db.run(
@@ -513,6 +669,10 @@ async function api(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
   if (method === "DELETE" && id) {
+    if (user.role === "teacher" && CLASS_MODULES.includes(resource.id)) {
+      const existing = await db.get(`SELECT * FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
+      if (!existing || !rowVisible(existing)) return sendJson(res, 404, { error: "Record not found." });
+    }
     const r = await db.run(`DELETE FROM ${resource.id} WHERE id = ? AND school_id = ?`, [id, schoolId]);
     if (!r.changes) return sendJson(res, 404, { error: "Record not found in this school." });
     await logActivity(user, "delete", resource.id, id, schoolId);
@@ -525,7 +685,8 @@ async function api(req, res, url) {
 const MIME = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript",
   ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
   ".jpg": "image/jpeg", ".ico": "image/x-icon", ".md": "text/plain" };
-const BLOCKED = [/^\/src\//, /^\/data\//, /^\/server\.js$/, /^\/package(-lock)?\.json$/, /^\/\.env/];
+const BLOCKED = [/^\/src\//, /^\/data\//, /^\/test\//, /^\/\.git\//, /^\/server\.js$/,
+  /^\/package(-lock)?\.json$/, /^\/\.env/, /^\/README\.md$/, /^\/railway\.toml$/];
 
 function serveStatic(req, res, url) {
   let p = decodeURIComponent(url.pathname);
@@ -533,7 +694,7 @@ function serveStatic(req, res, url) {
   if (p === "/app") p = "/app.html";
   if (BLOCKED.some(rx => rx.test(p))) { res.writeHead(404); return res.end("Not found"); }
   const file = path.join(ROOT, p);
-  if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end("Forbidden"); }
+  if (file !== ROOT && !file.startsWith(ROOT + path.sep)) { res.writeHead(403); return res.end("Forbidden"); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { "Content-Type": "text/html" }); return res.end("<h1>404 — Page not found</h1><p><a href='/'>Go to Ilmora home</a></p>"); }
     res.writeHead(200, { "Content-Type": (MIME[path.extname(file)] || "application/octet-stream") + "; charset=utf-8" });

@@ -12,7 +12,9 @@ function verifyPassword(password, stored) {
   const [salt, hash] = String(stored || "").split(":");
   if (!salt || !hash) return false;
   const candidate = crypto.scryptSync(password, salt, 64);
-  return crypto.timingSafeEqual(candidate, Buffer.from(hash, "hex"));
+  const storedBuf = Buffer.from(hash, "hex");
+  if (storedBuf.length !== candidate.length) return false;
+  return crypto.timingSafeEqual(candidate, storedBuf);
 }
 
 const now = () => new Date().toISOString();
@@ -61,23 +63,27 @@ async function seed() {
     await db.run(`UPDATE ${t} SET school_id = ? WHERE school_id IS NULL`, [demoSchool.id]);
   }
 
-  const userCount = await db.get("SELECT COUNT(*) AS c FROM users WHERE role != 'super_admin'");
-  if (Number(userCount.c) === 0) {
-    const users = [
-      ["School Admin", process.env.ADMIN_EMAIL || "admin@ilmora.school",
-       process.env.ADMIN_PASSWORD || "admin123", "admin", demoSchool.id],
-      ["Demo Teacher", "teacher@ilmora.school", "teacher123", "teacher", demoSchool.id],
-      ["Demo Parent", "parent@ilmora.school", "parent123", "parent", demoSchool.id, "Ali Raza"],
-      ["Demo Student", "student@ilmora.school", "student123", "student", demoSchool.id, "Ali Raza"],
-      ["City Grammar Admin", "admin@citygrammar.school", "city12345", "admin", secondSchool.id],
-    ];
-    for (const [name, email, pw, role, school_id, linked_student] of users) {
-      await insert("users", { name, email, password_hash: hashPassword(pw), role, school_id,
-        linked_student: linked_student || null });
+  // Ensure each demo account individually (self-healing): if the live DB
+  // already had an admin, teacher/parent/student must still be created.
+  // Existing accounts are never overwritten (passwords stay as changed).
+  const demoUsers = [
+    ["School Admin", process.env.ADMIN_EMAIL || "admin@ilmora.school",
+     process.env.ADMIN_PASSWORD || "admin123", "admin", demoSchool.id, null, null],
+    ["Demo Teacher", "teacher@ilmora.school", "teacher123", "teacher", demoSchool.id, null, "Class 8-B,Class 10-A"],
+    ["Demo Parent", "parent@ilmora.school", "parent123", "parent", demoSchool.id, "Ali Raza", null],
+    ["Demo Student", "student@ilmora.school", "student123", "student", demoSchool.id, "Ali Raza", null],
+    ["City Grammar Admin", "admin@citygrammar.school", "city12345", "admin", secondSchool.id, null, null],
+  ];
+  for (const [name, email, pw, role, school_id, linked_student, assigned_classes] of demoUsers) {
+    const existing = await db.get("SELECT id, assigned_classes FROM users WHERE email = ?", [email.toLowerCase()]);
+    if (!existing) {
+      await insert("users", { name, email: email.toLowerCase(), password_hash: hashPassword(pw),
+        role, school_id, linked_student, assigned_classes });
+      console.log("Seeded demo user:", email);
+    } else if (role === "teacher" && !existing.assigned_classes) {
+      await db.run("UPDATE users SET assigned_classes = ? WHERE id = ?", [assigned_classes, existing.id]);
     }
-    console.log("Seeded demo school users. Demo admin:", users[0][1]);
   }
-
   // Link demo student/parent accounts to their student record (own-data view).
   try {
     await db.run("UPDATE users SET linked_student = 'Ali Raza' WHERE email IN ('student@ilmora.school','parent@ilmora.school') AND (linked_student IS NULL OR linked_student = '')");

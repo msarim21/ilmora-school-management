@@ -90,7 +90,10 @@ async function main() {
       }
     }
     // Teacher / parent / student permissions
-    check("teacher writes attendance", (await tea("POST", "/api/attendance", payload(RESOURCES.find(x => x.id === "attendance")))).status === 201);
+    check("teacher writes attendance own class", (await tea("POST", "/api/attendance",
+      { student_name: "Ali Raza", class_name: "Class 8-B", date: "2026-12-15", status: "Present" })).status === 201);
+    check("teacher cannot write other class", (await tea("POST", "/api/attendance",
+      { student_name: "Hassan Tariq", class_name: "Class 5-A", date: "2026-12-15", status: "Present" })).status === 403);
     check("teacher cannot write fees", (await tea("POST", "/api/fees", payload(RESOURCES.find(x => x.id === "fees")))).status === 403);
     check("teacher cannot write students", (await tea("POST", "/api/students", payload(RESOURCES.find(x => x.id === "students")))).status === 403);
     check("parent cannot read payroll", (await par("GET", "/api/payroll")).status === 403);
@@ -101,7 +104,8 @@ async function main() {
     r = await adm("GET", "/api/dashboard");
     check("admin dashboard", r.status === 200 && typeof r.data.students === "number" && r.data.fees);
     check("admin reports", (await adm("GET", "/api/reports")).status === 200);
-    check("teacher reports", (await tea("GET", "/api/reports")).status === 200);
+    r = await tea("GET", "/api/reports");
+    check("teacher reports no finance", r.status === 200 && !r.data.feeByStatus.length && !r.data.incomeExpense.length);
     check("parent no reports", (await par("GET", "/api/reports")).status === 403);
     r = await adm("GET", "/api/users");
     check("admin users own school only", r.status === 200 && r.data.rows.every(u => u.school_id === r.data.rows[0].school_id));
@@ -126,6 +130,8 @@ async function main() {
       { current_password: "teacher123", new_password: "newpass123" })).status === 200);
     check("login new pw", (await client()("POST", "/api/auth/login",
       { email: "teacher@ilmora.school", password: "newpass123" })).status === 200);
+    check("old session revoked after pw change", (await tea("GET", "/api/auth/me")).status === 401);
+    await tea("POST", "/api/auth/login", { email: "teacher@ilmora.school", password: "newpass123" });
     // ---- Role matrix: finance only admin; student own records only ----
     const FINANCE = ["fees", "fee_payments", "scholarships", "accounts", "payroll"];
     for (const f of FINANCE) {
@@ -134,11 +140,11 @@ async function main() {
       check(`parent no finance ${f}`, (await par("GET", `/api/${f}`)).status === 403);
       check(`admin finance ${f}`, (await adm("GET", `/api/${f}`)).status === 200);
     }
-    for (const m of ["students", "admissions", "guardians", "teachers", "staff", "transport", "hostel", "assets", "messages", "campuses", "policies", "setup_tasks"]) {
+    for (const m of ["admissions", "guardians", "teachers", "staff", "transport", "hostel", "assets", "messages", "campuses", "policies", "setup_tasks"]) {
       check(`student denied ${m}`, (await stu("GET", `/api/${m}`)).status === 403);
     }
     r = await stu("GET", "/api/modules");
-    check("student menu only allowed", r.data.resources.every(x => !FINANCE.includes(x.id) && x.id !== "students"));
+    check("student menu only allowed", r.data.resources.every(x => !FINANCE.includes(x.id) && x.id !== "fees"));
     r = await tea("GET", "/api/modules");
     check("teacher menu no finance", r.data.resources.every(x => !FINANCE.includes(x.id)));
     // own-record isolation: Ali Raza attendance/results only
@@ -172,6 +178,59 @@ async function main() {
     check("teacher dashboard no fees", !("fees" in r.data));
     r = await stu("GET", "/api/dashboard");
     check("student dashboard no fees", !("fees" in r.data));
+    // ---- Class isolation: student/teacher see only their class ----
+    await adm("POST", "/api/homework", { class_name: "Class 10-A", subject: "Math", title: "MARK10A homework", due_date: "2026-12-20" });
+    await adm("POST", "/api/homework", { class_name: "Class 8-B", subject: "Math", title: "MARK8B homework", due_date: "2026-12-20" });
+    await adm("POST", "/api/notices", { title: "Teachers only notice", message: "secret", audience: "Teachers" });
+    await adm("POST", "/api/events", { event_name: "MARKFEE event", budget: 99999, registration_fee: 500 });
+    r = await stu("GET", "/api/students");
+    check("student classmates own class only", r.status === 200 &&
+      r.data.rows.some(x => x.full_name === "Fatima Noor") &&
+      !r.data.rows.some(x => x.full_name === "Hassan Tariq"), JSON.stringify(r.data.rows.map(x=>x.full_name)));
+    check("classmates no private columns", r.data.rows.every(x => !("guardian_phone" in x) && !("address" in x) && !("date_of_birth" in x)));
+    r = await stu("GET", "/api/homework");
+    check("student homework own class only", r.data.rows.some(x => x.title.includes("MARK8B")) &&
+      !r.data.rows.some(x => x.title.includes("MARK10A")));
+    r = await stu("GET", "/api/notices");
+    check("student cannot see teachers notice", !r.data.rows.some(x => x.title === "Teachers only notice"));
+    r = await stu("GET", "/api/events");
+    check("student events no budget", r.data.rows.every(x => !("budget" in x)));
+    // teacher assigned only 8-B
+    r = await adm("POST", "/api/users", { name: "Teacher 8B", email: "t8@test.pk", password: "t8pass123", role: "teacher", assigned_classes: "Class 8-B" });
+    const t8 = client();
+    await t8("POST", "/api/auth/login", { email: "t8@test.pk", password: "t8pass123" });
+    r = await t8("GET", "/api/students");
+    check("t8 students own class only", r.data.rows.length >= 2 &&
+      !r.data.rows.some(x => x.full_name === "Hassan Tariq"), JSON.stringify(r.data.rows.map(x=>x.full_name)));
+    r = await t8("GET", "/api/homework");
+    check("t8 homework own class only", !r.data.rows.some(x => x.title.includes("MARK10A")));
+    check("t8 cannot create other-class homework", (await t8("POST", "/api/homework",
+      { class_name: "Class 10-A", subject: "X", title: "forge", due_date: "2026-12-20" })).status === 403);
+    check("t8 bulk other class rejected", (await t8("POST", "/api/attendance/bulk",
+      { date: "2026-12-16", class_name: "Class 10-A", records: [{ student_name: "Hassan Tariq", status: "Present" }] })).status === 403);
+    r = await t8("POST", "/api/attendance/bulk", { date: "2026-12-17", class_name: "Class 8-B",
+      records: [{ student_name: "Ali Raza", status: "Present" }, { student_name: "Hassan Tariq", status: "Present" }] });
+    check("t8 bulk foreign student skipped", r.status === 200 && r.data.saved === 1, JSON.stringify(r.data));
+    // teacher with no class assigned sees nothing
+    await adm("POST", "/api/users", { name: "No Class Teacher", email: "noclass@test.pk", password: "noclass123", role: "teacher" });
+    const nc = client();
+    await nc("POST", "/api/auth/login", { email: "noclass@test.pk", password: "noclass123" });
+    r = await nc("GET", "/api/students");
+    check("teacher without class sees no students", r.data.rows.length === 0);
+    // admin resets teacher password
+    r = await adm("GET", "/api/users");
+    const t8row = r.data.rows.find(u => u.email === "t8@test.pk");
+    check("admin resets teacher password", (await adm("POST", `/api/users/${t8row.id}/reset-password`,
+      { password: "newt8pass1" })).status === 200);
+    check("old teacher pw dead", (await client()("POST", "/api/auth/login",
+      { email: "t8@test.pk", password: "t8pass123" })).status === 401);
+    check("new teacher pw works", (await client()("POST", "/api/auth/login",
+      { email: "t8@test.pk", password: "newt8pass1" })).status === 200);
+    check("reset revokes sessions", (await t8("GET", "/api/auth/me")).status === 401);
+    check("student account needs real student record", (await adm("POST", "/api/users",
+      { name: "Ghost", email: "ghost@test.pk", password: "ghost12345", role: "student", linked_student: "Nobody Here" })).status === 400);
+    check("student save needs section", (await adm("POST", "/api/students",
+      { full_name: "No Section", class_name: "Class 8" })).status === 400);
     // ---- School lifecycle: create -> fill every module -> stop -> start -> DELETE ----
     r = await sup("POST", "/api/schools", { name: "Audit Delete School", city: "Lahore",
       admin_name: "AD Admin", admin_email: "admin@auditdelete.school", admin_password: "audit12345" });

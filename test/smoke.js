@@ -68,7 +68,7 @@ async function main() {
     check("search finds student", r.data.rows.length === 1);
 
     r = await call("PUT", `/api/students/${id}`,
-      { full_name: "Test Student Updated", admission_no: "ADM-9999", class_name: "Class 9", status: "Active" });
+      { full_name: "Test Student Updated", admission_no: "ADM-9999", class_name: "Class 9", section: "A", status: "Active" });
     check("update student", r.status === 200);
 
     r = await call("DELETE", `/api/students/${id}`);
@@ -136,7 +136,7 @@ async function main() {
     r = await call("GET", "/api/students");
     check("new school starts empty (isolation)", r.data.rows.length === 0);
     r = await call("POST", "/api/students",
-      { full_name: "GV Student", admission_no: "GV-1", class_name: "Class 6", status: "Active" });
+      { full_name: "GV Student", admission_no: "GV-1", class_name: "Class 6", section: "A", status: "Active" });
     check("new school admin adds own student", r.status === 201);
     const gvStudentId = r.data.id;
     r = await call("GET", "/api/schools");
