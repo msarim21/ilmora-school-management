@@ -170,7 +170,7 @@ async function main() {
     check("deleted school admin cannot login", r.status === 401);
 
     const home = await fetch(BASE + "/");
-    check("website serves", home.status === 200 && (await home.text()).includes("Ilmora"));
+    check("website serves", home.status === 200 && (await home.text()).includes("EduAstra"));
     const app = await fetch(BASE + "/app");
     check("app serves", app.status === 200);
     const blocked = await fetch(BASE + "/server.js");

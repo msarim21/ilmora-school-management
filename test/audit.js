@@ -227,6 +227,16 @@ async function main() {
     check("t8 bulk foreign student skipped", r.status === 200 && r.data.saved === 1, JSON.stringify(r.data));
     check("teacher without class rejected", (await adm("POST", "/api/users",
       { name: "No Class Teacher", email: "noclass@test.pk", password: "noclass123", role: "teacher" })).status === 400);
+    r = await adm("GET", "/api/teachers?limit=1000");
+    check("teacher account auto-creates teacher record", r.data.rows.some(t => t.email === "t8@test.pk" && /8-B/.test(t.classes || "")), JSON.stringify(r.data.rows.map(t=>t.email)));
+    r = await adm("GET", "/api/classes?limit=1000");
+    check("teacher class auto-creates class record", r.data.rows.some(c => /8/.test(c.class_name) && c.section === "B"));
+    r = await adm("GET", "/api/users");
+    const t8u = r.data.rows.find(u => u.email === "t8@test.pk");
+    await adm("PUT", `/api/users/${t8u.id}`, { assigned_classes: "Class 9-A" });
+    r = await adm("GET", "/api/users");
+    check("admin can assign class to existing teacher", r.data.rows.find(u => u.email === "t8@test.pk").assigned_classes === "Class 9-A");
+    await adm("PUT", `/api/users/${t8u.id}`, { assigned_classes: "Class 8-B" });
     check("school without admin rejected", (await sup("POST", "/api/schools",
       { name: "No Admin School", city: "Sialkot" })).status === 400);
     // admin resets teacher password

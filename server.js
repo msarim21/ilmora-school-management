@@ -125,6 +125,29 @@ async function currentUser(req) {
   if (row.role !== "super_admin" && row.school_status === "Suspended") return null;
   return row;
 }
+async function ensureClassRecord(schoolId, classLabel, teacherName) {
+  const m = String(classLabel || "").trim().match(/^(?:class\s*)?(.+?)(?:[-\s]([A-Za-z]))?$/i);
+  if (!m) return;
+  const grade = "Class " + m[1].trim().replace(/^class\s*/i, "");
+  const sec = (m[2] || "").toUpperCase();
+  const existing = await db.all("SELECT * FROM classes WHERE school_id = ?", [schoolId]);
+  if (existing.some(c => classKey(c.class_name, c.section) === classKey(grade, sec))) return;
+  await db.run("INSERT INTO classes (school_id, class_name, section, class_teacher, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+    [schoolId, grade, sec || null, teacherName || null, now(), now()]).catch(() => {});
+}
+async function ensureTeacherRecord(schoolId, name, email, assigned) {
+  let t = await db.get("SELECT * FROM teachers WHERE school_id = ? AND (email = ? OR full_name = ?)", [schoolId, email, name]);
+  if (!t) {
+    const r = await db.run("INSERT INTO teachers (school_id, full_name, subject, classes, email, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+      [schoolId, name, "General", assigned || null, email, "Active", now(), now()]);
+    t = await db.get("SELECT * FROM teachers WHERE id = ?", [r.lastID]);
+  } else if (assigned) {
+    await db.run("UPDATE teachers SET classes = ?, updated_at = ? WHERE id = ?", [assigned, now(), t.id]);
+  }
+  for (const c of String(assigned || "").split(",").map(x => x.trim()).filter(Boolean))
+    await ensureClassRecord(schoolId, c, name);
+  return t;
+}
 async function logActivity(user, action, resource, recordId, schoolId) {
   try {
     await db.run("INSERT INTO activity_log (user_email, action, resource, record_id, school_id, created_at) VALUES (?,?,?,?,?,?)",
@@ -421,6 +444,8 @@ async function api(req, res, url) {
       return sendJson(res, 403, { error: "Only admin can manage users." });
     }
     if (method === "GET") {
+      for (const tu of await db.all("SELECT * FROM users WHERE role = 'teacher' AND school_id = ?", [user.school_id]))
+        await ensureTeacherRecord(user.school_id, tu.name, tu.email, tu.assigned_classes);
       const rows = await db.all(`SELECT u.id, u.name, u.email, u.role, u.school_id, u.linked_student, u.linked_student_id, u.assigned_classes, sc.name AS school_name, u.created_at
                         FROM users u LEFT JOIN schools sc ON sc.id = u.school_id
                         WHERE u.school_id = ? ORDER BY u.id`, [user.school_id]);
@@ -451,6 +476,8 @@ async function api(req, res, url) {
          b.linked_student !== undefined ? (b.linked_student || null) : target.linked_student,
          b.linked_student_id !== undefined ? (b.linked_student_id || null) : target.linked_student_id,
          now(), target.id]);
+      if (target.role === "teacher" && b.assigned_classes !== undefined)
+        await ensureTeacherRecord(user.school_id, target.name, target.email, b.assigned_classes);
       return sendJson(res, 200, { ok: true });
     }
     if (method === "POST") {
@@ -496,6 +523,9 @@ async function api(req, res, url) {
           [String(b.name).trim(), email, hashPassword(pw), b.role, user.school_id,
            linkedName, linkedId,
            b.role === "teacher" ? (b.assigned_classes || null) : null, now(), now()]);
+        if (b.role === "teacher") await ensureTeacherRecord(user.school_id, String(b.name).trim(), email, b.assigned_classes);
+        if (linkedId) { const st2 = await db.get("SELECT * FROM students WHERE id = ?", [linkedId]);
+          if (st2) await ensureClassRecord(user.school_id, st2.class_name + (st2.section ? "-" + st2.section : "")); }
         await logActivity(user, "create", "users", r.lastID, user.school_id);
         return sendJson(res, 201, { ok: true, id: r.lastID });
       } catch (e) {

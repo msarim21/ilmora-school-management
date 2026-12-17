@@ -281,11 +281,11 @@ async function renderDashboard() {
       <div class="stat-card"><span>Fees collected</span><strong>${money(d.fees.collected)}</strong><small>of ${money(d.fees.billed)} billed · ${d.fees.unpaid} unpaid challan(s)</small></div>
     </div>
     <div class="panel"><h3>🚀 School setup — follow these steps in order</h3>
-      <p>${d.classes ? "✅" : "1️⃣"} <b>Classes</b>: create your classes (e.g. Class 8, Section B) — currently ${d.classes || 0} hain
+      <p>${d.classes ? "✅" : "1️⃣"} <b>Classes</b>: create your classes (e.g. Class 8, Section B) — currently ${d.classes || 0}
         <button class="btn btn-outline" onclick="show('classes')">Open Classes</button></p>
-      <p>${d.students ? "✅" : "2️⃣"} <b>Students</b>: register students with class + section — currently ${d.students} hain
+      <p>${d.students ? "✅" : "2️⃣"} <b>Students</b>: register students with class + section — currently ${d.students}
         <button class="btn btn-outline" onclick="show('students')">Open Students</button></p>
-      <p>${d.teachers ? "✅" : "3️⃣"} <b>Teachers</b>: create teacher records — currently ${d.teachers} hain
+      <p>${d.teachers ? "✅" : "3️⃣"} <b>Teachers</b>: create teacher records — currently ${d.teachers}
         <button class="btn btn-outline" onclick="show('teachers')">Open Teachers</button></p>
       <p>4️⃣ <b>Users &amp; Roles</b>: create teacher/student/parent logins — always assign the teacher a class, otherwise the teacher sees 0 students.
         <button class="btn btn-outline" onclick="show('users')">Open Users</button></p>
@@ -518,10 +518,10 @@ async function renderUsers() {
         <label>Name *<input name="name" required placeholder="Full name"></label>
         <label>Email *<input name="email" type="email" required placeholder="user@school.edu.pk"></label>
         <label>Password *<input name="password" type="password" required minlength="8" placeholder="8+ characters" autocomplete="new-password"></label>
-        <label>Select student (for student/parent)<select name="linked_student_id" id="linkedStudentSelect"><option value="">— Select student —</option></select></label>
-        <label>Teacher's classes (for teacher)<input name="assigned_classes" placeholder="e.g. Class 8-B, Class 10-A"></label>
-        <label>Student class (if student not in list)<input name="class_name" placeholder="e.g. Class 8"></label>
-        <label>Student section<input name="section" placeholder="e.g. B"></label>
+        <label data-role-field="student parent">Select student (for student/parent)<select name="linked_student_id" id="linkedStudentSelect"><option value="">— Select student —</option></select></label>
+        <label data-role-field="teacher">Teacher's classes *<input name="assigned_classes" placeholder="e.g. Class 8-B, Class 10-A"></label>
+        <label data-role-field="student parent">Student class (if student not in list)<input name="class_name" placeholder="e.g. Class 8"></label>
+        <label data-role-field="student parent">Student section<input name="section" placeholder="e.g. B"></label>
         <label>Role<select name="role">
           <option value="teacher">Teacher</option><option value="admin">School Admin</option>
           <option value="parent">Parent</option><option value="student">Student</option>
@@ -532,11 +532,12 @@ async function renderUsers() {
     </div>
     <div class="panel"><h3>Users of your school (${rows.length})</h3>
       <div class="table-wrap"><table>
-        <tr><th>Name</th><th>Email</th><th>Role</th><th>Linked Student</th><th></th></tr>
+        <tr><th>Name</th><th>Email</th><th>Role</th><th>Class / Linked Student</th><th></th></tr>
         ${rows.map(u => `<tr><td><b>${esc(u.name)}</b></td><td>${esc(u.email)}</td>
-          <td><span class="badge">${esc(u.role)}</span></td><td>${esc(u.linked_student || "—")}</td>
+          <td><span class="badge">${esc(u.role)}</span></td><td>${esc(u.role === "teacher" ? (u.assigned_classes || "No class assigned") : (u.linked_student || "—"))}</td>
           <td class="row-actions">${u.id !== user.id
-            ? `<button data-reset-user="${u.id}" data-name="${esc(u.name)}">Reset password</button>
+            ? `${u.role === "teacher" ? `<button data-assign-user="${u.id}" data-name="${esc(u.name)}" data-classes="${esc(u.assigned_classes || "")}">Assign class</button>` : ""}
+               <button data-reset-user="${u.id}" data-name="${esc(u.name)}">Reset password</button>
                <button class="danger" data-del-user="${u.id}">Delete</button>` : ""}</td></tr>`).join("")}
       </table></div>
     </div>`;
@@ -546,8 +547,17 @@ async function renderUsers() {
     if (sel) sel.innerHTML = `<option value="">— Select student —</option>` +
       studs.map(s => `<option value="${s.id}">${esc(s.full_name)} — ${esc(s.class_name)}${s.section ? "-" + esc(s.section) : ""}</option>`).join("");
   } catch (_) {}
+  document.querySelectorAll("[data-assign-user]").forEach(b => b.addEventListener("click", async () => {
+    const cls = prompt(`Class for ${b.dataset.name} (e.g. Class 8-B). Separate multiple classes with commas:`, b.dataset.classes || "Class 8-B");
+    if (!cls) return;
+    try {
+      await api(`/api/users/${b.dataset.assignUser}`, { method: "PUT", body: JSON.stringify({ assigned_classes: cls }) });
+      toast("Class assigned ✓ The teacher will now see that class's students.");
+      renderUsers();
+    } catch (err) { toast("Error: " + err.message); }
+  }));
   document.querySelectorAll("[data-reset-user]").forEach(b => b.addEventListener("click", async () => {
-    const pw = prompt(`${b.dataset.name} ka naya password likhein (8+ characters):`);
+    const pw = prompt(`${b.dataset.name} — enter the new password (8+ characters):`);
     if (!pw) return;
     try {
       await api(`/api/users/${b.dataset.resetUser}/reset-password`, { method: "POST",
@@ -555,6 +565,11 @@ async function renderUsers() {
       toast("Password reset ✓ Tell the user the new password; the old login no longer works.");
     } catch (err) { toast("Error: " + err.message); }
   }));
+  const roleSel = document.querySelector('#userForm [name="role"]');
+  const syncRoleFields = () => document.querySelectorAll("[data-role-field]").forEach(el => {
+    el.style.display = el.dataset.roleField.split(" ").includes(roleSel.value) ? "" : "none";
+  });
+  roleSel.addEventListener("change", syncRoleFields); syncRoleFields();
   $("#userForm").addEventListener("submit", async e => {
     e.preventDefault();
     try {
